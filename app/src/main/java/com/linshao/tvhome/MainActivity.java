@@ -51,6 +51,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -137,6 +138,70 @@ public class MainActivity extends Activity {
     private int lastFocusCenterX = -1;
     private int lastFocusCenterY = -1;
     private boolean firstRender = true;
+    private boolean resumed = false;
+    private static java.lang.ref.WeakReference<MainActivity> instanceRef;
+    private static AlertDialog trackedDialog;
+
+    /** 当前桌面实例（手机遥控服务用），可能为 null。 */
+    static MainActivity instance() {
+        return instanceRef != null ? instanceRef.get() : null;
+    }
+
+    /** 桌面是否在前台（对话框打开也算，遥控按键分发给对话框）。 */
+    static boolean remoteForeground() {
+        MainActivity activity = instance();
+        return activity != null && activity.resumed;
+    }
+
+    /**
+     * 手机遥控按键分发：桌面在前台时把 KeyEvent 直接发给桌面，
+     * 有对话框打开时发给对话框（设置菜单也能用手机遥控操作）。
+     * 返回 false 表示桌面不在前台，调用方改走无障碍/input。
+     */
+    static boolean dispatchRemoteKey(final int keyCode) {
+        final MainActivity activity = instance();
+        if (activity == null || !activity.resumed) return false;
+        activity.handler.post(new Runnable() {
+            @Override
+            public void run() {
+                long now = android.os.SystemClock.uptimeMillis();
+                KeyEvent down = new KeyEvent(now, now,
+                        KeyEvent.ACTION_DOWN, keyCode, 0);
+                KeyEvent up = new KeyEvent(now, now,
+                        KeyEvent.ACTION_UP, keyCode, 0);
+                AlertDialog dialog = trackedDialog;
+                if (dialog != null && dialog.isShowing()) {
+                    dialog.dispatchKeyEvent(down);
+                    dialog.dispatchKeyEvent(up);
+                } else {
+                    activity.dispatchKeyEvent(down);
+                    activity.dispatchKeyEvent(up);
+                }
+            }
+        });
+        return true;
+    }
+
+    /** 记录最近打开的对话框，手机遥控按键才能发到对话框里。 */
+    static class TrackedBuilder extends AlertDialog.Builder {
+        TrackedBuilder(Context context) {
+            super(context);
+        }
+
+        @Override
+        public AlertDialog show() {
+            AlertDialog dialog = super.show();
+            trackedDialog = dialog;
+            dialog.setOnDismissListener(
+                    new DialogInterface.OnDismissListener() {
+                        @Override
+                        public void onDismiss(DialogInterface d) {
+                            if (trackedDialog == d) trackedDialog = null;
+                        }
+                    });
+            return dialog;
+        }
+    }
 
     static class CellInfo {
         int page; // 0=Dock 主页，1=全部应用网格
@@ -216,7 +281,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        instanceRef = new java.lang.ref.WeakReference<MainActivity>(this);
         buildUi();
+        RemoteService.sync(this);
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -228,6 +295,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        instanceRef = new java.lang.ref.WeakReference<MainActivity>(this);
+        RemoteService.sync(this);
         handler.removeCallbacks(clockTick);
         handler.post(clockTick);
         updateWidgets();
@@ -250,6 +320,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         handler.removeCallbacks(clockTick);
         handler.removeCallbacks(idleRunnable);
         handler.removeCallbacks(dynamicRunnable);
@@ -260,10 +331,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (instance() == this) instanceRef = null;
         try {
             unregisterReceiver(packageReceiver);
         } catch (Exception ignored) {
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        hideScreensaver();
+        if (gridShowing) {
+            goHome(lastDockCol);
+        }
+        resetIdleTimer();
     }
 
     /** 返回键：网格页回 Dock 主页，主页不退出。 */
@@ -380,7 +462,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < options.length; i++) {
             if (options[i] == current) checked = i;
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("航拍屏保")
                 .setSingleChoiceItems(labels, checked,
                         new DialogInterface.OnClickListener() {
@@ -435,11 +517,15 @@ public class MainActivity extends Activity {
                 "动态壁纸（停留 10 秒播放航拍）：" + (dynamicEnabled() ? "开" : "关"),
                 "壁纸引擎（Wallpaper Engine）",
                 "航拍屏保",
+                "手机遥控：" + (RemoteService.isEnabled(this)
+                        ? (RemoteService.remoteUrl(this) != null
+                                ? RemoteService.remoteUrl(this) : "开（无局域网 IP）")
+                        : "关"),
                 "正在播放标题：" + (hasNotificationAccess() ? "已授权" : "未授权（点此去授权）"),
                 "最近使用：清除记录",
                 "隐私清理（广告 / 推送 / 推荐 / 统计）"
         };
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("设置")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
@@ -470,8 +556,10 @@ public class MainActivity extends Activity {
                         } else if (which == 6) {
                             showScreensaverSettings();
                         } else if (which == 7) {
-                            showNowPlayingSettings();
+                            showRemoteSettings();
                         } else if (which == 8) {
+                            showNowPlayingSettings();
+                        } else if (which == 9) {
                             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                     .remove(KEY_RECENT).apply();
                             renderApps();
@@ -483,6 +571,180 @@ public class MainActivity extends Activity {
                     }
                 })
                 .show();
+    }
+
+    /**
+     * 手机遥控设置：服务开关、访问地址（大字 + 二维码）、配对码、
+     * 配对开关、无障碍注入引导。手机与电视同一局域网，扫码或输
+     * 地址打开网页，首次输入配对码后 Cookie 记住。
+     */
+    private void showRemoteSettings() {
+        boolean enabled = RemoteService.isEnabled(this);
+        boolean pairEnabled = RemoteService.isPairEnabled(this);
+        String url = RemoteService.remoteUrl(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(28), dp(18), dp(28), dp(10));
+
+        TextView status = new TextView(this);
+        status.setTextSize(17);
+        status.setText(enabled
+                ? "遥控服务已开启（仅局域网，端口 " + RemoteService.PORT + "）"
+                : "遥控服务已关闭");
+        box.addView(status);
+
+        if (enabled && url != null) {
+            TextView urlView = new TextView(this);
+            urlView.setTextSize(26);
+            urlView.setTypeface(Typeface.DEFAULT_BOLD);
+            urlView.setText(url);
+            urlView.setPadding(0, dp(10), 0, dp(4));
+            box.addView(urlView);
+
+            Bitmap qr = qrBitmap(url, dp(190));
+            if (qr != null) {
+                ImageView qrView = new ImageView(this);
+                qrView.setImageBitmap(qr);
+                qrView.setBackgroundColor(Color.WHITE);
+                qrView.setPadding(dp(10), dp(10), dp(10), dp(10));
+                LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                        dp(210), dp(210));
+                qrLp.topMargin = dp(6);
+                box.addView(qrView, qrLp);
+            }
+
+            TextView pairView = new TextView(this);
+            pairView.setTextSize(20);
+            pairView.setPadding(0, dp(12), 0, 0);
+            pairView.setText(pairEnabled
+                    ? "配对码：" + RemoteService.pairCode(this)
+                            + "（手机首次打开时输入）"
+                    : "配对已关闭：同一局域网任何设备都能遥控（不建议）");
+            box.addView(pairView);
+        } else if (enabled) {
+            TextView warn = new TextView(this);
+            warn.setTextSize(16);
+            warn.setPadding(0, dp(10), 0, 0);
+            warn.setText("未检测到局域网 IP，请先把电视连上 Wi-Fi / 网线，"
+                    + "再回来打开本页。");
+            box.addView(warn);
+        }
+
+        TextView keysHint = new TextView(this);
+        keysHint.setTextSize(14);
+        keysHint.setPadding(0, dp(12), 0, dp(6));
+        boolean keysOn = RemoteKeysService.instance != null
+                || RemoteKeysService.isEnabledInSettings(this);
+        keysHint.setText(keysOn
+                ? "无障碍按键注入：已开启（其他应用前台也能用方向键）"
+                : "无障碍按键注入：未开启。桌面内遥控不受影响；其他应用"
+                        + "前台时方向键需要它，点下面按钮去系统设置开启"
+                        + "「电视桌面遥控注入」。");
+        box.addView(keysHint);
+
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+        box.addView(remoteSettingButton(
+                enabled ? "关闭遥控服务" : "开启遥控服务",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        RemoteService.setEnabled(MainActivity.this,
+                                !RemoteService.isEnabled(MainActivity.this));
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        showRemoteSettings();
+                    }
+                }));
+        if (enabled && pairEnabled) {
+            box.addView(remoteSettingButton("刷新配对码（已配对手机需重输）",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            RemoteService.refreshPairCode(MainActivity.this);
+                            if (dialogHolder[0] != null) {
+                                dialogHolder[0].dismiss();
+                            }
+                            showRemoteSettings();
+                        }
+                    }));
+        }
+        if (enabled) {
+            box.addView(remoteSettingButton(
+                    pairEnabled ? "关闭配对（不建议）" : "开启配对（推荐）",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            RemoteService.setPairEnabled(MainActivity.this,
+                                    !RemoteService.isPairEnabled(
+                                            MainActivity.this));
+                            if (dialogHolder[0] != null) {
+                                dialogHolder[0].dismiss();
+                            }
+                            showRemoteSettings();
+                        }
+                    }));
+        }
+        box.addView(remoteSettingButton(
+                keysOn ? "无障碍注入已开启（点此去系统设置）"
+                        : "去开启无障碍注入（其他应用前台用方向键）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        try {
+                            Intent intent = new Intent(
+                                    Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(intent);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this,
+                                    "打不开系统无障碍设置", Toast.LENGTH_SHORT)
+                                    .show();
+                        }
+                    }
+                }));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        dialogHolder[0] = new TrackedBuilder(this)
+                .setTitle("手机遥控")
+                .setView(scroll)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private Button remoteSettingButton(String label,
+                                       View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(16);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        button.setLayoutParams(lp);
+        return button;
+    }
+
+    /** 把 QrCode 模块矩阵画成位图（带 4 模块静区，白底黑码）。 */
+    private Bitmap qrBitmap(String text, int pixelSize) {
+        boolean[][] modules = QrCode.encode(text);
+        if (modules == null) return null;
+        int count = modules.length;
+        int quiet = 4;
+        int total = count + quiet * 2;
+        Bitmap bitmap = Bitmap.createBitmap(total, total,
+                Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < total; y++) {
+            for (int x = 0; x < total; x++) {
+                boolean dark = x >= quiet && x < quiet + count
+                        && y >= quiet && y < quiet + count
+                        && modules[y - quiet][x - quiet];
+                bitmap.setPixel(x, y, dark ? Color.BLACK : Color.WHITE);
+            }
+        }
+        return Bitmap.createScaledBitmap(bitmap, pixelSize, pixelSize, false);
     }
 
     private void showWallpaperSettings() {
@@ -503,7 +765,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < ids.length; i++) {
             if (ids[i] == current) checked = i;
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("选择壁纸")
                 .setSingleChoiceItems(labels, checked,
                         new DialogInterface.OnClickListener() {
@@ -531,7 +793,7 @@ public class MainActivity extends Activity {
         PackageManager pm = getPackageManager();
         Intent launch = pm.getLaunchIntentForPackage(pkg);
         if (launch != null) {
-            new AlertDialog.Builder(this)
+            new TrackedBuilder(this)
                     .setTitle("壁纸引擎")
                     .setMessage("已检测到 Wallpaper Engine。打开它选一张动态壁纸"
                             + "并设为系统壁纸，回到桌面后在「壁纸」里切到"
@@ -551,7 +813,7 @@ public class MainActivity extends Activity {
                     .setNegativeButton("取消", null)
                     .show();
         } else {
-            new AlertDialog.Builder(this)
+            new TrackedBuilder(this)
                     .setTitle("壁纸引擎")
                     .setMessage("未检测到 Wallpaper Engine 安卓版。装好后在这里一键"
                             + "打开选壁纸，再把本桌面壁纸切到「系统动态壁纸」"
@@ -1605,7 +1867,7 @@ public class MainActivity extends Activity {
         if (!app.systemApp) {
             items.add("卸载");
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle(app.label)
                 .setItems(items.toArray(new CharSequence[0]),
                         new DialogInterface.OnClickListener() {
@@ -1812,7 +2074,7 @@ public class MainActivity extends Activity {
         items.add("＋ 新增档案");
         items.add("重命名当前档案（" + current.name + "）");
         items.add("删除当前档案（" + current.name + "）");
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("档案切换")
                 .setItems(items.toArray(new CharSequence[0]),
                         new DialogInterface.OnClickListener() {
@@ -1839,7 +2101,7 @@ public class MainActivity extends Activity {
         final EditText input = new EditText(this);
         input.setHint("档案名字，如：爸爸 / 妈妈 / 客人");
         input.setSingleLine(true);
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("新增档案")
                 .setView(input)
                 .setPositiveButton("添加", new DialogInterface.OnClickListener() {
@@ -1867,7 +2129,7 @@ public class MainActivity extends Activity {
         input.setText(current.name);
         input.setSelection(current.name.length());
         input.setSingleLine(true);
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("重命名档案")
                 .setView(input)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
@@ -1896,7 +2158,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "至少保留一个档案", Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("删除档案")
                 .setMessage("删除「" + current.name
                         + "」？它的 Dock 固定和壁纸选择会一并删除，其他档案不受影响。")
@@ -1950,7 +2212,7 @@ public class MainActivity extends Activity {
         return map;
     }
 
-    private void recordLaunch(String pkg) {
+    void recordLaunch(String pkg) {
         Map<String, RecentEntry> map = recentMap();
         RecentEntry e = map.get(pkg);
         if (e == null) {
@@ -2145,7 +2407,7 @@ public class MainActivity extends Activity {
             updateNowPlaying();
             return;
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("正在播放标题")
                 .setMessage("给「电视桌面」开通知使用权后，桌面能显示其他应用"
                         + "正在播放的标题（继续观看）。本桌面不读通知内容。"
@@ -2311,7 +2573,7 @@ public class MainActivity extends Activity {
         final boolean[] checked = new boolean[4];
         int mask = widgetsMask();
         for (int i = 0; i < 4; i++) checked[i] = (mask & (1 << i)) != 0;
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("小组件开关")
                 .setMultiChoiceItems(labels, checked,
                         new DialogInterface.OnMultiChoiceClickListener() {
@@ -2503,7 +2765,7 @@ public class MainActivity extends Activity {
                 .getInt(KEY_WEATHER_CITY, 0);
         int checked = current >= 0 && current < CITY_NAMES.length
                 ? current : labels.length - 1;
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("天气城市")
                 .setSingleChoiceItems(labels, checked,
                         new DialogInterface.OnClickListener() {
@@ -2532,7 +2794,7 @@ public class MainActivity extends Activity {
         String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getString(KEY_WEATHER_CUSTOM, "");
         if (saved != null && saved.length() > 0) input.setText(saved);
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("自定义经纬度")
                 .setView(input)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
@@ -2646,7 +2908,7 @@ public class MainActivity extends Activity {
         return "网络 " + type + (ip != null ? " · " + ip : "");
     }
 
-    private String localIpv4() {
+    static String localIpv4() {
         String fallback = null;
         try {
             Enumeration<NetworkInterface> ifaces =
@@ -2705,7 +2967,7 @@ public class MainActivity extends Activity {
 
     private void showPrivacyCandidates(final List<Privacy.Candidate> candidates) {
         if (candidates.isEmpty()) {
-            new AlertDialog.Builder(this)
+            new TrackedBuilder(this)
                     .setTitle("隐私清理")
                     .setMessage("没扫描到广告 / 推送 / 推荐 / 统计类系统应用。\n\n"
                             + "说明：只列已知清单与包名关键词命中的系统应用；"
@@ -2722,7 +2984,7 @@ public class MainActivity extends Activity {
                     + "\n" + c.pkg + "\n" + c.reason;
             checked[i] = false; // 默认不勾选，用户逐个确认
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("隐私清理（勾选后确认，不会自动禁用）")
                 .setMultiChoiceItems(labels, checked,
                         new DialogInterface.OnMultiChoiceClickListener() {
@@ -2778,7 +3040,7 @@ public class MainActivity extends Activity {
         for (Privacy.Candidate c : selected) {
             sb.append("· ").append(c.label).append("（").append(c.pkg).append("）\n");
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("确认禁用 " + selected.size() + " 个应用？")
                 .setMessage(sb.toString()
                         + "\n禁用可逆（恢复命令会一并给出）。普通应用权限大概率"
@@ -2870,7 +3132,7 @@ public class MainActivity extends Activity {
         text.setPadding(dp(24), dp(16), dp(24), dp(16));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("ADB 命令")
                 .setView(scroll)
                 .setPositiveButton("复制禁用命令",

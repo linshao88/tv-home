@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.linshao.tvhome"
-    android:versionCode="6"
-    android:versionName="1.4">
+    android:versionCode="7"
+    android:versionName="1.5">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -84,6 +84,23 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+        <!-- 手机遥控：局域网 HTTP 服务（端口 9527，配对码保护），随桌面启动 -->
+        <service
+            android:name=".RemoteService"
+            android:exported="false" />
+        <!-- 可选无障碍按键注入：用户手动开启后，其他应用前台也能遥控方向键 -->
+        <service
+            android:name=".RemoteKeysService"
+            android:exported="true"
+            android:label="电视桌面遥控注入"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
         </service>
     </application>
 </manifest>

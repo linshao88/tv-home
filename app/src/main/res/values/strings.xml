@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">电视桌面</string>
+    <string name="remote_keys_description">让手机遥控在其他应用前台时也能发送方向键、返回和文字。仅在收到遥控指令时查找当前焦点，不记录、不上传屏幕内容。</string>
 </resources>
