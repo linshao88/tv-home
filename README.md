@@ -1,8 +1,8 @@
 # 电视桌面 TV Home
 
-Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行灵控系统）等国产电视设计。纯原生 Java、无第三方依赖，APK 约 217KB。
+Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行灵控系统）等国产电视设计。纯原生 Java、无第三方依赖，APK 约 225KB。
 
-包名：`com.linshao.tvhome` · minSdk 21 · targetSdk 34 · 版本 1.6
+包名：`com.linshao.tvhome` · minSdk 21 · targetSdk 34 · 版本 1.7
 
 ## 效果图
 
@@ -29,6 +29,34 @@ Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行�
 > 效果图为按本应用界面规格用 HTML/CSS 真实渲染的示意图（`tools/mockup.html`，壁纸为 Pexels 免费照片 417074，Pexels License），非真机截图；演示 GIF/MP4 为旧版界面。真机观感以 Q9K 实测为准。
 
 ## 功能
+
+### 阶段四：无障碍保活 guard + 开机自启（1.7 新增）
+
+灵控等国产系统通常不让第三方桌面设为默认，按主页键总回原桌面。保活模式绕开这个限制：
+
+- **原理**：一个独立的无障碍服务「电视桌面保活」只监听窗口状态变化（`TYPE_WINDOW_STATE_CHANGED`），看前台窗口属于哪个包名。检测到系统桌面成为前台并停留约 600ms 后，自动拉起本桌面。服务配置不声明读取窗口内容（`canRetrieveWindowContent=false`）、不监听手势/输入，**不记录、不上传任何屏幕内容**。它与手机遥控的「电视桌面遥控注入」是两个独立服务——遥控注入需要读焦点节点，保活不需要；只想用保活不必授予读屏权限，两个开关分别控制
+- **默认关闭、手动开启**，需要两步：桌面按菜单键 →「无障碍保活」打开开关，再点「去开启无障碍服务」到系统设置里开启「电视桌面保活」。设置页会显示保活开关、无障碍服务是否已开启、系统当前默认桌面包名。关闭方法：关掉设置页的保活开关即可（服务开着也不会触发），或在系统无障碍设置里关掉该服务
+- **克制触发**：系统桌面到前台后要停留约 600ms 才拉起，中途打开设置/应用商店/其他应用立即取消，不跟正常使用打架；拉起后 5 秒冷却防循环；2 分钟内连续拉起 4 次（多半是你想停留在原桌面）会自动临时停用 10 分钟并弹提示。设置页也有手动「临时停用 10 分钟」/「提前恢复」
+- **系统桌面识别**：内置包名清单（`com.tcl.launcher`、`com.tcl.android.launcher`、`com.google.android.tvlauncher`、`com.google.android.apps.tv.launcherx`、`com.google.android.leanbacklauncher`、`com.android.launcher3`、`com.amazon.tv.launcher`、`com.mitv.tvhome`），设置页「系统桌面包名清单」可查看/删除/手动添加/恢复默认。清单之外，系统当前默认 HOME 的包名也会被自动识别——灵控桌面本体包名未经真机确认，靠这条兜底；若本桌面已是默认 HOME 则不会误触发。想确认自己电视的原桌面包名：`adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME`，不在清单里就手动加上
+- **开机自启**：收到 `BOOT_COMPLETED` 后拉起本桌面，默认开，设置页「无障碍保活」里可关。国产系统常有自启限制（后台启动拦截、自启动管理名单），开机没拉起时去系统设置里允许本应用自启动；与保活配合双保险
+- **ADB 强制开启无障碍服务**（系统设置里找不到无障碍入口时用；注意先读已有值再拼接，**不要直接覆盖**，否则会关掉你已开启的其他无障碍服务）：
+
+```bash
+# 1. 先看当前已开启的无障碍服务
+adb shell settings get secure enabled_accessibility_services
+# 2. 把保活服务用冒号拼到已有值后面（已有值是 null 时只填保活服务）
+adb shell settings put secure enabled_accessibility_services <已有值>:com.linshao.tvhome/com.linshao.tvhome.GuardService
+adb shell settings put secure accessibility_enabled 1
+```
+
+一条命令版（自动读-拼-写，已开启则不重复添加）：
+
+```bash
+adb shell 'cur=$(settings get secure enabled_accessibility_services); svc=com.linshao.tvhome/com.linshao.tvhome.GuardService; case ":$cur:" in *":$svc:"*) ;; *) if [ "$cur" = "null" ] || [ -z "$cur" ]; then cur=$svc; else cur=$cur:$svc; fi; settings put secure enabled_accessibility_services $cur;; esac; settings put secure accessibility_enabled 1'
+```
+
+注意 ADB 只是开启无障碍服务，保活开关仍需在桌面设置里手动打开（默认关）。手机遥控的注入服务同理，组件名换成 `com.linshao.tvhome/com.linshao.tvhome.RemoteKeysService`。
+
 
 ### 阶段三：桌面 Studio 可视化编辑器（1.6 新增）
 
@@ -98,7 +126,7 @@ Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行�
 
 4K 航拍视频全屏轮播（Q9K 是 4K 面板，8K 无法解码显示，故用 4K 源），底部显示时钟和地点名，任意键退出。
 
-- 桌面内闲置计时：默认 3 分钟无操作进入；按遥控器**菜单键**打开设置（档案 / 小组件 / 天气城市 / 壁纸 / 动态壁纸 / 壁纸引擎 / 航拍屏保 / 手机遥控 / 桌面 Studio / 正在播放标题 / 最近使用 / 隐私清理），屏保可改 1/3/5/10 分钟、关闭或立即预览
+- 桌面内闲置计时：默认 3 分钟无操作进入；按遥控器**菜单键**打开设置（档案 / 小组件 / 天气城市 / 壁纸 / 动态壁纸 / 壁纸引擎 / 航拍屏保 / 手机遥控 / 桌面 Studio / 正在播放标题 / 无障碍保活 / 最近使用 / 隐私清理），屏保可改 1/3/5/10 分钟、关闭或立即预览
 - 系统屏保服务：电视设置 → 屏保里可选「航拍屏保」（DreamService），系统闲置自动进入
 - 视频流式播放，不打包进 APK；网络不可用或全部源失败时回退壁纸 + 大时钟，不黑屏
 - 素材来源：[Pexels](https://www.pexels.com) 免费视频（Pexels License，可免费使用），5 段 H.264 3840×2160 直链：热带海岸（2169880）、达吉斯坦群山（9676322）、椰林（10017698）、碧海沙滩（3546903）、海浪（9806390），2026-12-18 逐个验证可达

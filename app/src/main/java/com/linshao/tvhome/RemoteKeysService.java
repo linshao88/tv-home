@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
@@ -55,15 +54,7 @@ public class RemoteKeysService extends AccessibilityService {
 
     /** 系统设置里是否已开启本服务（实例可能还没连上，以设置值为准）。 */
     static boolean isEnabledInSettings(Context context) {
-        try {
-            String enabled = Settings.Secure.getString(
-                    context.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            return enabled != null && enabled.contains(
-                    context.getPackageName() + "/" + RemoteKeysService.class.getName());
-        } catch (Exception e) {
-            return false;
-        }
+        return Guard.isServiceEnabled(context, RemoteKeysService.class);
     }
 
     /**

@@ -558,6 +558,13 @@ public class MainActivity extends Activity {
                                 ? RemoteService.studioUrl(this) : "开（无局域网 IP）")
                         : "需先开启手机遥控服务"),
                 "正在播放标题：" + (hasNotificationAccess() ? "已授权" : "未授权（点此去授权）"),
+                "无障碍保活：" + (Guard.isGuardEnabled(this) ? "开" : "关")
+                        + (GuardService.instance != null
+                                || Guard.isServiceEnabled(this,
+                                        GuardService.class)
+                                ? "（服务已开启）" : "（服务未开启）")
+                        + " · 开机自启：" + (Guard.isBootEnabled(this)
+                                ? "开" : "关"),
                 "最近使用：清除记录",
                 "隐私清理（广告 / 推送 / 推荐 / 统计）"
         };
@@ -598,6 +605,8 @@ public class MainActivity extends Activity {
                         } else if (which == 9) {
                             showNowPlayingSettings();
                         } else if (which == 10) {
+                            showGuardSettings();
+                        } else if (which == 11) {
                             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                     .remove(KEY_RECENT).apply();
                             renderApps();
@@ -755,6 +764,245 @@ public class MainActivity extends Activity {
                 .setTitle("手机遥控")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /**
+     * 无障碍保活（guard）+ 开机自启设置。guard 默认关，需要两步：
+     * 本页打开开关 + 去系统无障碍设置开启「电视桌面保活」服务。
+     * 它与手机遥控的「电视桌面遥控注入」是两个独立服务：保活只看
+     * 前台包名、不读屏幕内容，遥控注入才需要读焦点节点。
+     */
+    private void showGuardSettings() {
+        boolean guardOn = Guard.isGuardEnabled(this);
+        boolean serviceOn = GuardService.instance != null
+                || Guard.isServiceEnabled(this, GuardService.class);
+        boolean bootOn = Guard.isBootEnabled(this);
+        boolean paused = Guard.isPaused(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(28), dp(18), dp(28), dp(10));
+
+        TextView intro = new TextView(this);
+        intro.setTextSize(15);
+        intro.setText("灵控等系统不让第三方桌面设为默认、按主页键总回原桌面时，"
+                + "开启保活：系统桌面回到前台并停留约 0.6 秒后，自动拉回"
+                + "本桌面。打开设置/应用商店等应用不会触发；连续触发会"
+                + "自动临时停用 10 分钟。保活只看前台是哪个应用，"
+                + "不读取屏幕内容、不监听输入。");
+        box.addView(intro);
+
+        TextView status = new TextView(this);
+        status.setTextSize(16);
+        status.setPadding(0, dp(12), 0, 0);
+        StringBuilder sb = new StringBuilder();
+        sb.append("保活开关：").append(guardOn ? "开" : "关（默认）");
+        sb.append("\n无障碍服务「电视桌面保活」：")
+                .append(serviceOn ? "已开启" : "未开启");
+        if (guardOn && !serviceOn) {
+            sb.append("\n还差一步：点下面按钮去系统设置开启该服务，保活才生效");
+        }
+        if (paused) {
+            long remainMin = Math.max(1,
+                    (Guard.pauseUntil(this) - System.currentTimeMillis())
+                            / 60000L);
+            sb.append("\n当前临时停用中，约 ").append(remainMin)
+                    .append(" 分钟后自动恢复");
+        }
+        String homePkg = Guard.defaultHomePackage(this);
+        sb.append("\n系统当前默认桌面：")
+                .append(homePkg != null ? homePkg : "未设定（按主页会弹选择）");
+        sb.append("\n开机自启：").append(bootOn ? "开" : "关")
+                .append("（国产系统可能还需在系统设置里允许自启动）");
+        status.setText(sb.toString());
+        box.addView(status);
+
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+        box.addView(remoteSettingButton(
+                guardOn ? "关闭无障碍保活" : "开启无障碍保活",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Guard.setGuardEnabled(MainActivity.this,
+                                !Guard.isGuardEnabled(MainActivity.this));
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        showGuardSettings();
+                    }
+                }));
+        box.addView(remoteSettingButton(
+                serviceOn ? "无障碍服务已开启（点此去系统设置）"
+                        : "去开启无障碍服务「电视桌面保活」",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        try {
+                            Intent intent = new Intent(
+                                    Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(intent);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this,
+                                    "打不开系统无障碍设置", Toast.LENGTH_SHORT)
+                                    .show();
+                        }
+                    }
+                }));
+        box.addView(remoteSettingButton(
+                paused ? "提前恢复保活（取消临时停用）"
+                        : "临时停用保活 10 分钟（想用原桌面时）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (Guard.isPaused(MainActivity.this)) {
+                            Guard.clearPause(MainActivity.this);
+                            Toast.makeText(MainActivity.this,
+                                    "保活已恢复", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Guard.pauseForTenMinutes(MainActivity.this);
+                            Toast.makeText(MainActivity.this,
+                                    "保活已临时停用 10 分钟",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        showGuardSettings();
+                    }
+                }));
+        box.addView(remoteSettingButton(
+                bootOn ? "关闭开机自启" : "开启开机自启",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Guard.setBootEnabled(MainActivity.this,
+                                !Guard.isBootEnabled(MainActivity.this));
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        showGuardSettings();
+                    }
+                }));
+        box.addView(remoteSettingButton(
+                "系统桌面包名清单（查看 / 增删）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        showGuardLauncherList();
+                    }
+                }));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        dialogHolder[0] = new TrackedBuilder(this)
+                .setTitle("无障碍保活")
+                .setView(scroll)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /**
+     * 系统桌面包名清单：点某个包名删除；可手动添加、把系统当前
+     * 默认桌面加入、或恢复默认清单。清单之外，系统当前默认 HOME
+     * 的包名也会被保活自动识别（本桌面已是默认时不触发）。
+     */
+    private void showGuardLauncherList() {
+        final java.util.List<String> launchers = Guard.launchers(this);
+        String[] items = new String[launchers.size() + 3];
+        for (int i = 0; i < launchers.size(); i++) {
+            items[i] = launchers.get(i) + "（点此删除）";
+        }
+        items[launchers.size()] = "＋ 手动添加包名";
+        String homePkg = Guard.defaultHomePackage(this);
+        items[launchers.size() + 1] = "＋ 添加系统当前默认桌面"
+                + (homePkg != null ? "（" + homePkg + "）" : "（未设定）");
+        items[launchers.size() + 2] = "恢复默认清单";
+        new TrackedBuilder(this)
+                .setTitle("系统桌面包名清单")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which < launchers.size()) {
+                            String removed = launchers.remove(which);
+                            Guard.saveLaunchers(MainActivity.this, launchers);
+                            Toast.makeText(MainActivity.this,
+                                    "已删除 " + removed, Toast.LENGTH_SHORT)
+                                    .show();
+                            showGuardLauncherList();
+                        } else if (which == launchers.size()) {
+                            showGuardAddPackage();
+                        } else if (which == launchers.size() + 1) {
+                            String pkg = Guard.defaultHomePackage(
+                                    MainActivity.this);
+                            if (pkg == null
+                                    || pkg.equals(getPackageName())) {
+                                Toast.makeText(MainActivity.this,
+                                        "系统默认桌面未设定或已是本桌面",
+                                        Toast.LENGTH_SHORT).show();
+                            } else if (launchers.contains(pkg)) {
+                                Toast.makeText(MainActivity.this,
+                                        "清单里已有 " + pkg,
+                                        Toast.LENGTH_SHORT).show();
+                            } else {
+                                launchers.add(pkg);
+                                Guard.saveLaunchers(MainActivity.this,
+                                        launchers);
+                                Toast.makeText(MainActivity.this,
+                                        "已添加 " + pkg, Toast.LENGTH_SHORT)
+                                        .show();
+                            }
+                            showGuardLauncherList();
+                        } else {
+                            Guard.resetLaunchers(MainActivity.this);
+                            Toast.makeText(MainActivity.this,
+                                    "已恢复默认清单", Toast.LENGTH_SHORT)
+                                    .show();
+                            showGuardLauncherList();
+                        }
+                    }
+                })
+                .setNegativeButton("返回", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showGuardSettings();
+                    }
+                })
+                .show();
+    }
+
+    private void showGuardAddPackage() {
+        final EditText input = new EditText(this);
+        input.setHint("例如 com.tcl.launcher");
+        input.setSingleLine(true);
+        new TrackedBuilder(this)
+                .setTitle("添加系统桌面包名")
+                .setView(input)
+                .setPositiveButton("添加", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String pkg = input.getText().toString().trim();
+                        if (pkg.isEmpty() || pkg.contains(" ")
+                                || pkg.equals(getPackageName())) {
+                            Toast.makeText(MainActivity.this,
+                                    "包名无效", Toast.LENGTH_SHORT).show();
+                        } else {
+                            java.util.List<String> launchers =
+                                    Guard.launchers(MainActivity.this);
+                            if (!launchers.contains(pkg)) {
+                                launchers.add(pkg);
+                                Guard.saveLaunchers(MainActivity.this,
+                                        launchers);
+                            }
+                            Toast.makeText(MainActivity.this,
+                                    "已添加 " + pkg, Toast.LENGTH_SHORT)
+                                    .show();
+                        }
+                        showGuardLauncherList();
+                    }
+                })
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showGuardLauncherList();
+                    }
+                })
                 .show();
     }
 
