@@ -4,6 +4,30 @@ Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行�
 
 包名：`com.linshao.tvhome` · minSdk 21 · targetSdk 34 · 版本 1.1
 
+## 效果图
+
+主页：玻璃 Dock + 全部应用网格，焦点弹性放大带白边阴影
+
+![主页](docs/img/home.jpg)
+
+焦点放大特写
+
+![焦点放大](docs/img/focus.jpg)
+
+航拍屏保（4K 流式播放，底部时钟 + 地点名；画面为屏保实际播放的 Pexels 素材帧，Pexels License）
+
+![航拍屏保](docs/img/screensaver.jpg)
+
+## 演示
+
+焦点移动动画 → 进入航拍屏保：
+
+![演示](docs/demo.gif)
+
+高清版视频：[docs/demo.mp4](docs/demo.mp4)（720p，约 7 秒）
+
+> 效果图与演示为按本应用界面规格绘制的示意图（品牌磁贴颜色与壁纸渐变取自源码），非真机截图；真机观感以 Q9K 实测为准。
+
 ## 功能
 
 - tvOS 风格主界面：深色渐变光晕壁纸、右上角时钟/日期、底部玻璃底板 Dock 一排常用应用、往下全部应用网格（16:9 圆角磁贴）
