@@ -2,15 +2,15 @@
 
 Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行灵控系统）等国产电视设计。纯原生 Java、无第三方依赖，APK 约 161KB。
 
-包名：`com.linshao.tvhome` · minSdk 21 · targetSdk 34 · 版本 1.2
+包名：`com.linshao.tvhome` · minSdk 21 · targetSdk 34 · 版本 1.2.1
 
 ## 效果图
 
-主页：极光壁纸 + 玻璃 Dock + 全部应用网格，焦点弹性放大带白边阴影
+主页：照片壁纸 + 大时钟 + 底部玻璃 Dock，焦点弹性放大带白边阴影
 
 ![主页](docs/img/home.jpg)
 
-焦点放大特写
+全部应用网格：壁纸虚化打底，焦点磁贴放大并显示名称
 
 ![焦点放大](docs/img/focus.jpg)
 
@@ -26,7 +26,7 @@ Apple TV tvOS 风格的安卓电视桌面（Launcher），为 TCL Q9K（国行�
 
 高清版视频：[docs/demo.mp4](docs/demo.mp4)（720p，约 7 秒）
 
-> 效果图与演示为按本应用界面规格绘制的示意图（品牌磁贴颜色与壁纸渐变取自源码），非真机截图；真机观感以 Q9K 实测为准。
+> 效果图为按本应用界面规格用 HTML/CSS 真实渲染的示意图（`tools/mockup.html`，壁纸为 Pexels 免费照片 417074，Pexels License），非真机截图；演示 GIF/MP4 为旧版界面。真机观感以 Q9K 实测为准。
 
 ## 功能
 
@@ -111,7 +111,7 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 # 产物：build/tvhome-debug.apk（debug 签名，keystore 固定在仓库外层 ../debug.keystore，保证签名一致可覆盖升级）
 ```
 
-图标与 banner 由 `tools/make_icons.py` 生成，效果图由 `tools/make_mockups.py` 生成（均需要 Pillow）。
+图标与 banner 由 `tools/make_icons.py` 生成（需要 Pillow）；效果图由 `tools/mockup.html` 用无头 Chromium 截图生成。
 
 ## 已知限制
 

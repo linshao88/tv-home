@@ -104,9 +104,9 @@ final class Wallpapers {
                 new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
         p.setShader(null);
-        stars(c, p, w, h, 160, 21L, 0.7f);
+        stars(c, p, w, h, 70, 21L, 0.45f);
         // 极光丝带：多层正弦带，绿→青→紫
-        int[] colors = {0x5530FF9E, 0x402ED3C6, 0x338A6CFF, 0x2E30FF9E};
+        int[] colors = {0x2E2BD98F, 0x2423B8AC, 0x1C7A5CFF, 0x182BD98F};
         for (int band = 0; band < colors.length; band++) {
             float baseY = h * (0.16f + band * 0.085f);
             float amp = h * (0.075f + band * 0.018f);

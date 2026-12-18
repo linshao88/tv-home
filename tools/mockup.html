@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:1920px; height:1080px; overflow:hidden; }
+  body { font-family:"Noto Sans CJK SC","PingFang SC",sans-serif;
+         background:#0a0f16; color:#fff; position:relative; }
+  .wall { position:absolute; inset:0; }
+  .wall img { width:100%; height:100%; object-fit:cover;
+    filter:saturate(.80) brightness(.86) contrast(1.04); }
+  .scrim { position:absolute; inset:0;
+    background:linear-gradient(180deg,rgba(4,8,16,.34) 0%,transparent 30%,
+      transparent 52%,rgba(2,6,12,.62) 100%); }
+  body.grid-shot .wall img { filter:saturate(.7) brightness(.55) blur(26px);
+    transform:scale(1.18); }
+
+  .stage { position:relative; z-index:2; height:100%;
+    display:flex; flex-direction:column; padding:76px 110px 64px; }
+  .date { font-size:34px; font-weight:500; letter-spacing:.06em;
+    color:rgba(255,255,255,.92); text-shadow:0 2px 18px rgba(0,0,0,.55); }
+  .clock { font-size:168px; font-weight:650; line-height:1.04; letter-spacing:-.01em;
+    text-shadow:0 6px 44px rgba(0,0,0,.5); }
+  .focus-line { margin-top:14px; font-size:30px; color:rgba(255,255,255,.78);
+    letter-spacing:.1em; text-shadow:0 2px 16px rgba(0,0,0,.6); }
+  .spacer { flex:1; }
+  .status { position:absolute; top:78px; right:110px; display:flex; gap:22px; align-items:center; opacity:.92; filter:drop-shadow(0 2px 10px rgba(0,0,0,.5)); }
+  body.grid-shot .status { display:none; }
+
+  .dock { padding:34px 38px; border-radius:44px;
+    background:linear-gradient(180deg,rgba(16,22,34,.42),rgba(10,14,24,.5));
+    border:1px solid rgba(255,255,255,.16);
+    box-shadow:0 36px 90px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.16);
+    backdrop-filter:blur(30px) saturate(1.25); }
+  .row { display:flex; gap:34px; }
+  .cell { flex:1; }
+  .tile { position:relative; aspect-ratio:16/9.4; border-radius:24px; overflow:hidden;
+    box-shadow:0 16px 38px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.2),
+               inset 0 0 0 1px rgba(255,255,255,.08); }
+  .tile .sheen { position:absolute; inset:0;
+    background:linear-gradient(180deg,rgba(255,255,255,.13),transparent 44%,
+                               transparent 74%,rgba(0,0,0,.2)); }
+  .tile svg { position:absolute; inset:0; margin:auto; width:46%; height:64%;
+    filter:drop-shadow(0 8px 18px rgba(0,0,0,.35)); }
+  .cell.focused .tile { transform:scale(1.06) translateY(-8px);
+    box-shadow:0 0 0 3px rgba(255,255,255,.92), 0 38px 76px rgba(0,0,0,.62),
+               0 0 70px rgba(255,255,255,.16), inset 0 1px 0 rgba(255,255,255,.3); }
+
+  /* grid 特写 */
+  .gridwrap { display:none; }
+  body.grid-shot .dock, body.grid-shot .clockblock { display:none; }
+  body.grid-shot .gridwrap { display:block; padding-top:26px; }
+  body.grid-shot .stage { padding:150px 150px 0; }
+  body.grid-shot .scrim { background:rgba(3,6,12,.28); }
+  .gridwrap .row { gap:44px; }
+  .gridwrap .row + .row { margin-top:56px; }
+  .gridwrap .tile { border-radius:28px; }
+  .glabel { margin-top:20px; text-align:center; font-size:30px; font-weight:600;
+    color:#fff; text-shadow:0 2px 14px rgba(0,0,0,.7); }
+  .glabel.hide { visibility:hidden; }
+</style>
+</head>
+<body>
+<div class="wall"><img src="wallpaper.jpg"><div class="scrim"></div></div>
+<div class="stage">
+  <div class="clockblock">
+    <div class="date">12月18日 星期五</div>
+    <div class="clock">20:18</div>
+    
+  </div>
+  <div class="status"><svg viewBox="0 0 24 24" width="40"><path d="M12 18.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4M12 13c2.4 0 4.6.9 6.2 2.5l-2 2A6.4 6.4 0 0 0 12 15.8c-1.6 0-3.1.6-4.2 1.7l-2-2A9.2 9.2 0 0 1 12 13m0-5.5c3.9 0 7.6 1.5 10.3 4.2l-2 2A12.6 12.6 0 0 0 12 10.3c-3.2 0-6.1 1.2-8.3 3.4l-2-2A15.4 15.4 0 0 1 12 7.5Z" fill="#fff"/></svg><svg viewBox="0 0 24 24" width="44"><rect x="2" y="6" width="20" height="12" rx="6" fill="rgba(255,255,255,.28)"/><circle cx="16.5" cy="12" r="4" fill="#fff"/></svg></div>
+  <div class="spacer"></div>
+  <div class="dock"><div class="row" id="dock"></div></div>
+  <div class="gridwrap" id="grid"></div>
+</div>
+<script>
+const G = {
+  ringPlay:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M78 24 A34 34 0 1 0 84 50" fill="none" stroke="${m}" stroke-width="9" stroke-linecap="round"/><path d="M42 36 L42 64 L66 50 Z" fill="${a}"/></svg>`,
+  squircle:(m,a)=>`<svg viewBox="0 0 100 100"><rect x="18" y="18" width="64" height="64" rx="19" fill="none" stroke="${m}" stroke-width="8"/><path d="M42 37 L42 63 L65 50 Z" fill="${m}"/><circle cx="83" cy="17" r="7" fill="${a}"/></svg>`,
+  tvFace:(m)=>`<svg viewBox="0 0 100 100"><path d="M34 30 L20 10 M66 30 L80 10" stroke="${m}" stroke-width="7" stroke-linecap="round"/><circle cx="19" cy="9" r="5.5" fill="${m}"/><circle cx="81" cy="9" r="5.5" fill="${m}"/><rect x="13" y="30" width="74" height="54" rx="15" fill="none" stroke="${m}" stroke-width="8"/><circle cx="37" cy="53" r="5" fill="${m}"/><circle cx="63" cy="53" r="5" fill="${m}"/><path d="M40 67 Q50 75 60 67" fill="none" stroke="${m}" stroke-width="6" stroke-linecap="round"/></svg>`,
+  mango:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M50 16 C72 16 82 34 79 55 C76 78 62 90 48 90 C32 90 21 74 23 52 C25 31 34 16 50 16 Z" fill="${m}"/><path d="M54 15 C60 5 72 3 80 7 C76 17 65 21 54 15 Z" fill="${a}"/></svg>`,
+  ribbonN:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M30 86 L30 14 L42 14 L64 62 L64 14 L76 14 L76 86 L64 86 L42 38 L42 86 Z" fill="${m}"/><path d="M64 14 L76 14 L76 86 L64 86 Z" fill="${a}" opacity=".55"/></svg>`,
+  tube:(m)=>`<svg viewBox="0 0 100 100"><rect x="10" y="24" width="80" height="52" rx="15" fill="${m}"/><path d="M43 38 L43 62 L64 50 Z" fill="#fff"/></svg>`,
+  castle:(m)=>`<svg viewBox="0 0 100 100"><path d="M14 44 A42 42 0 0 1 88 40" fill="none" stroke="${m}" stroke-width="6" stroke-linecap="round"/><path d="M50 30 L56 46 L64 40 L64 78 L36 78 L36 40 L44 46 Z" fill="${m}"/><rect x="29" y="56" width="9" height="22" fill="${m}"/><rect x="62" y="56" width="9" height="22" fill="${m}"/></svg>`,
+  facet:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M34 18 L78 50 L34 50 Z" fill="${m}"/><path d="M34 50 L78 50 L34 82 Z" fill="${a}"/></svg>`,
+  chevron:(m)=>`<svg viewBox="0 0 100 100"><path d="M36 16 L72 50 L36 84 L36 64 L52 50 L36 36 Z" fill="${m}"/></svg>`,
+  diamondK:(m)=>`<svg viewBox="0 0 100 100"><path d="M50 8 L86 50 L50 92 L14 50 Z" fill="none" stroke="${m}" stroke-width="7" stroke-linejoin="round"/><path d="M42 32 L42 68 M42 50 L60 32 M47 45 L62 68" stroke="${m}" stroke-width="7" stroke-linecap="round" fill="none"/></svg>`,
+  swoosh:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M24 76 A36 36 0 1 1 82 34" fill="none" stroke="${m}" stroke-width="8" stroke-linecap="round"/><path d="M76 70 A30 30 0 0 1 40 82" fill="none" stroke="${a}" stroke-width="8" stroke-linecap="round"/><path d="M42 36 L42 64 L67 50 Z" fill="${m}"/></svg>`,
+  smile:(m,a)=>`<svg viewBox="0 0 100 100"><path d="M40 30 L40 58 L64 44 Z" fill="${m}"/><path d="M20 66 Q50 88 82 62" fill="none" stroke="${a}" stroke-width="8" stroke-linecap="round"/><path d="M82 62 L70 60 L78 50 Z" fill="${a}"/></svg>`,
+  sound:(m,a)=>`<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="38" fill="${m}"/><path d="M32 42 Q50 34 68 42 M34 54 Q50 47 66 54 M37 65 Q50 59 63 65" fill="none" stroke="${a}" stroke-width="6.5" stroke-linecap="round"/></svg>`,
+  bubble:(m)=>`<svg viewBox="0 0 100 100"><path d="M24 14 L80 14 L80 62 L56 62 L40 82 L40 62 L24 62 Z" fill="${m}"/><rect x="40" y="30" width="8" height="18" rx="4" fill="#5b21b6"/><rect x="58" y="30" width="8" height="18" rx="4" fill="#5b21b6"/></svg>`,
+  bag:(m)=>`<svg viewBox="0 0 100 100"><path d="M26 34 L74 34 L79 86 L21 86 Z" fill="${m}"/><path d="M38 34 a12 12 0 0 1 24 0" fill="none" stroke="${m}" stroke-width="7"/><path d="M44 54 L44 72 L60 63 Z" fill="rgba(0,0,0,.28)"/></svg>`,
+  sofa:(m)=>`<svg viewBox="0 0 100 100"><path d="M26 34 a10 10 0 0 1 10-10 h28 a10 10 0 0 1 10 10 v14 h-48 Z" fill="${m}"/><path d="M14 52 a8 8 0 0 1 16 0 v6 h40 v-6 a8 8 0 0 1 16 0 v14 a8 8 0 0 1-8 8 H22 a8 8 0 0 1-8-8 Z" fill="${m}"/></svg>`,
+  cone:(m)=>`<svg viewBox="0 0 100 100"><path d="M50 10 L72 78 L28 78 Z" fill="${m}"/><path d="M42 40 L58 40 L63 56 L37 56 Z" fill="#fff"/><rect x="20" y="78" width="60" height="9" rx="4" fill="${m}"/></svg>`,
+  gear:(m)=>`<svg viewBox="0 0 100 100"><path d="M50 14 L57 14 L60 26 A30 30 0 0 1 68 30 L78 24 L84 30 L78 40 A30 30 0 0 1 82 50 L94 53 L94 60 L82 63 A30 30 0 0 1 78 72 L84 82 L78 88 L68 82 A30 30 0 0 1 60 86 L57 98 L43 98 L40 86 A30 30 0 0 1 32 82 L22 88 L16 82 L22 72 A30 30 0 0 1 18 63 L6 60 L6 53 L18 50 A30 30 0 0 1 22 40 L16 30 L22 24 L32 30 A30 30 0 0 1 40 26 L43 14 Z" fill="${m}" transform="translate(0,-6) scale(.94)"/><circle cx="50" cy="50" r="13" fill="rgba(0,0,0,.35)"/></svg>`,
+};
+const DOCK = [
+  ["爱奇艺","#0b5c40,#063d2b","ringPlay","#ffffff","#a7f3c9"],
+  ["腾讯视频","#0d3f9e,#07265f","squircle","#ffffff","#ff9f0a"],
+  ["哔哩哔哩","#c93a68,#8a2447","tvFace","#ffffff","#ffd9e4"],
+  ["芒果TV","#d96a14,#9c4406","mango","#ffffff","#7bc950"],
+  ["Netflix","#1c1c1f,#0a0a0b","ribbonN","#e50914","#7a050c"],
+  ["YouTube","#ffffff,#f2f2f4,#dcdce2","tube","#ff0033","#ffffff"],
+];
+const GRID = [
+  ["Disney+","#123a9e,#081c52","castle","#ffffff","#9fd8ff"],
+  ["Emby","#175c33,#0a2e1a","facet","#6fe36b","#2fa8c9"],
+  ["Plex","#26292e,#121316","chevron","#e5a00d","#b97a08"],
+  ["Kodi","#0c6ea8,#063d5c","diamondK","#ffffff","#bdebff"],
+  ["优酷","#1748b4,#0d2160","swoosh","#ffffff","#7fe7ff"],
+  ["Spotify","#10241a,#07150d","sound","#1ed760","#0a1c10"],
+  ["Twitch","#5b21b6,#34106e","bubble","#ffffff","#d9c2ff"],
+  ["当贝市场","#b84808,#6e2403","bag","#ffffff","#ffe3c2"],
+  ["沙发管家","#0a6e62,#043d37","sofa","#ffffff","#c9fff2"],
+  ["设置","#333338,#1a1a1d","gear","#e8e8ec","#aeaeb2"],
+];
+function tile([name,grad,g,m,a]){
+  return `<div class="tile" style="background:linear-gradient(135deg,${grad})">
+    ${G[g](m,a)}<div class="sheen"></div></div>`;
+}
+if (location.hash === '#grid') {
+  document.body.classList.add('grid-shot');
+  const cell = (t,f)=>`<div class="cell${f?' focused':''}">${tile(t)}
+    <div class="glabel${f?'':' hide'}">${t[0]}</div></div>`;
+  document.getElementById('grid').innerHTML =
+    `<div class="row">${GRID.slice(0,5).map((t,i)=>cell(t,i===2)).join('')}</div>` +
+    `<div class="row">${GRID.slice(5).map(t=>cell(t)).join('')}</div>`;
+} else {
+  document.getElementById('dock').innerHTML =
+    DOCK.map((t,i)=>`<div class="cell${i===2?' focused':''}">${tile(t)}</div>`).join('');
+}
+</script>
+</body>
+</html>

@@ -92,28 +92,28 @@ final class TileArt {
 
     static {
         put(new Brand("爱奇艺", "IQIYI",
-                        0xFF0A5C3F, 0xFF00A862, 0xFF04301F, 0x66A7F3C9,
+                        0xFF0B5C40, 0xFF084E36, 0xFF063D2B, 0x33A7F3C9,
                         W, 0xFFB9FFD9, W, G_RING_PLAY),
                 "com.gitvvideo.qiyi.tv", "com.qiyi.video.pad", "com.qiyi.video",
                 "com.qiyi.video.speaker");
         put(new Brand("腾讯视频", "TENCENT VIDEO",
-                        0xFF0B3D91, 0xFF0A6CFF, 0xFF041E4D, 0x668FCBFF,
+                        0xFF0D3F9E, 0xFF0A337E, 0xFF07265F, 0x338FCBFF,
                         W, 0xFFFF9F0A, W, G_SQUIRCLE_PLAY),
                 "com.ktcp.video", "com.tencent.qqlive", "com.tencent.qqlivepad");
         put(new Brand("优酷", "YOUKU",
-                        0xFF123A8F, 0xFF2E7CF6, 0xFF1B1050, 0x669FC2FF,
+                        0xFF1748B4, 0xFF12347F, 0xFF0D2160, 0x339FC2FF,
                         W, 0xFF7FE7FF, W, G_SWOOSH_PLAY),
                 "com.youku.tv", "com.youku.phone", "com.youku.pad");
         put(new Brand("哔哩哔哩", "BILIBILI",
-                        0xFFFF8FAB, 0xFFFB7299, 0xFFC93A63, 0x66FFE3EC,
+                        0xFFC93A68, 0xFFA92F56, 0xFF8A2447, 0x33FFE3EC,
                         W, 0xFFFFD9E4, W, G_TV_FACE),
                 "tv.danmaku.bili", "com.bilibili.tv", "com.xiaodianshi.tv.yst");
         put(new Brand("芒果TV", "MANGO TV",
-                        0xFFFFB03A, 0xFFFF7A1A, 0xFFC23A04, 0x66FFE9B8,
+                        0xFFD96A14, 0xFFBC550D, 0xFF9C4406, 0x33FFE9B8,
                         W, 0xFF7BC950, W, G_MANGO),
                 "com.hunantv.imgo.activity", "com.mgtv.tv", "com.hunantv.imgo");
         put(new Brand("Netflix", "",
-                        0xFF2B2B2E, 0xFF141416, 0xFF000000, 0x55E50914,
+                        0xFF2B2B2E, 0xFF141416, 0xFF000000, 0x2AE50914,
                         0xFFE50914, 0xFF8E060D, W, G_RIBBON_N),
                 "com.netflix.ninja", "com.netflix.mediaclient");
         put(new Brand("YouTube", "",
@@ -122,27 +122,27 @@ final class TileArt {
                 "com.google.android.youtube.tv", "com.google.android.youtube",
                 "com.google.android.youtube.tvmusic");
         put(new Brand("Disney+", "",
-                        0xFF1B3FA0, 0xFF113CCF, 0xFF060F3D, 0x668FB4FF,
+                        0xFF123A9E, 0xFF0D2A75, 0xFF081C52, 0x338FB4FF,
                         W, 0xFF9FD8FF, W, G_CASTLE_ARC),
                 "com.disney.disneyplus");
         put(new Brand("Emby", "",
-                        0xFF14401F, 0xFF2E7D46, 0xFF071F0E, 0x669FE8A8,
+                        0xFF175C33, 0xFF114227, 0xFF0A2E1A, 0x339FE8A8,
                         0xFF6FE36B, 0xFF2FA8C9, W, G_FACET_PLAY),
                 "tv.emby.embyatv", "com.mb.android");
         put(new Brand("Plex", "",
-                        0xFF33373C, 0xFF1F2226, 0xFF0C0E10, 0x55E5A00D,
+                        0xFF33373C, 0xFF1F2226, 0xFF0C0E10, 0x2AE5A00D,
                         0xFFE5A00D, 0xFFB97A08, W, G_CHEVRON),
                 "com.plexapp.android");
         put(new Brand("Kodi", "",
-                        0xFF0B4F7C, 0xFF17A8DE, 0xFF062A4A, 0x66BDEBFF,
+                        0xFF0C6EA8, 0xFF09547F, 0xFF063D5C, 0x33BDEBFF,
                         W, 0xFFBDEBFF, W, G_DIAMOND_K),
                 "org.xbmc.kodi");
         put(new Brand("当贝市场", "DANGBEI",
-                        0xFF8F2D04, 0xFFF45D0C, 0xFF571B02, 0x66FFD9A8,
+                        0xFFB84808, 0xFF933905, 0xFF6E2403, 0x33FFD9A8,
                         W, 0xFFFFE3C2, W, G_BAG),
                 "com.dangbeimarket");
         put(new Brand("沙发管家", "SHAFA",
-                        0xFF075E57, 0xFF12A594, 0xFF03332F, 0x66A8F0E2,
+                        0xFF0A6E62, 0xFF07554D, 0xFF043D37, 0x33A8F0E2,
                         W, 0xFFC9FFF2, W, G_SOFA),
                 "com.shafa.market");
         put(new Brand("Apple TV", "",
@@ -150,55 +150,55 @@ final class TileArt {
                         W, 0xFFC7C7CC, W, G_SQUIRCLE_PLAY),
                 "com.apple.atve.androidtv.appletv", "com.apple.android.music");
         put(new Brand("Prime Video", "",
-                        0xFF063A5C, 0xFF0A6FA8, 0xFF02182B, 0x6600C2FF,
+                        0xFF086294, 0xFF064A70, 0xFF04344F, 0x3300C2FF,
                         W, 0xFF00C2FF, W, G_SMILE_ARROW),
                 "com.amazon.amazonvideo.livingroom", "com.amazon.avod.thirdpartyclient");
         put(new Brand("Spotify", "",
-                        0xFF1A2B20, 0xFF0E1F14, 0xFF050D08, 0x551DB954,
+                        0xFF1A2B20, 0xFF0E1F14, 0xFF050D08, 0x2A1DB954,
                         0xFF1ED760, 0xFF0E1F14, W, G_SOUND_CIRCLE),
                 "com.spotify.tv.android", "com.spotify.music");
         put(new Brand("max", "",
-                        0xFF0A2AD6, 0xFF002BE7, 0xFF000A45, 0x668FB4FF,
+                        0xFF0A2AD6, 0xFF002BE7, 0xFF000A45, 0x338FB4FF,
                         W, W, W, G_WORDMARK),
                 "com.wbd.stream", "com.hbo.hbonow");
         put(new Brand("Twitch", "",
-                        0xFF5B2BC4, 0xFF9146FF, 0xFF2A0A5E, 0x66D9C2FF,
+                        0xFF5B21B6, 0xFF471891, 0xFF34106E, 0x33D9C2FF,
                         W, 0xFFD9C2FF, W, G_BUBBLE),
                 "tv.twitch.android.app", "com.twitch.android.app");
         put(new Brand("VLC", "",
-                        0xFF3D2A1E, 0xFF241812, 0xFF0F0906, 0x55FF7900,
+                        0xFF3D2A1E, 0xFF241812, 0xFF0F0906, 0x2AFF7900,
                         0xFFFF8A2A, W, W, G_CONE),
                 "com.videolan.vlc");
         put(new Brand("搜狐视频", "SOHU VIDEO",
-                        0xFF8F1212, 0xFFD92323, 0xFF4A0505, 0x66FFB3A8,
+                        0xFFB01E1E, 0xFF8F1616, 0xFF6E0E0E, 0x33FFB3A8,
                         W, 0xFFFFD9A8, W, G_SWOOSH_PLAY),
                 "com.sohu.sohuvideo", "com.sohu.tv");
         put(new Brand("PPTV", "",
-                        0xFF0B3D91, 0xFF1565C0, 0xFF041E4D, 0x668FCBFF,
+                        0xFF0B3D91, 0xFF1565C0, 0xFF041E4D, 0x338FCBFF,
                         W, 0xFF64D2FF, W, G_PLAY_CIRCLE),
                 "com.pptv.ott", "com.pplive.androidphone");
         put(new Brand("百视通", "BESTV",
-                        0xFF04565E, 0xFF0E8A96, 0xFF02282C, 0x66A8F0F2,
+                        0xFF04565E, 0xFF0E8A96, 0xFF02282C, 0x33A8F0F2,
                         W, 0xFFC9FBFF, W, G_SWOOSH_PLAY),
                 "com.bestv.ott.bx", "com.bestv.ott");
         put(new Brand("酷狗音乐", "KUGOU MUSIC",
-                        0xFF0B3D91, 0xFF2E7CF6, 0xFF041E4D, 0x669FC2FF,
+                        0xFF0B3D91, 0xFF2E7CF6, 0xFF041E4D, 0x339FC2FF,
                         W, 0xFF9FD8FF, W, G_DISC_NOTE),
                 "com.kugou.android.tv", "com.kugou.android");
         put(new Brand("QQ音乐", "QQ MUSIC",
-                        0xFF0B5C3A, 0xFF22B573, 0xFF04301F, 0x66B9FFD9,
+                        0xFF128A52, 0xFF0D6B3F, 0xFF084E2D, 0x33B9FFD9,
                         0xFFFFE14D, W, W, G_DISC_NOTE),
                 "com.tencent.qqmusic", "com.tencent.qqmusictv");
         put(new Brand("网易云音乐", "NETEASE MUSIC",
-                        0xFF6E0E14, 0xFFC81E2B, 0xFF38050A, 0x66FFB3A8,
+                        0xFFA31621, 0xFF7E1119, 0xFF5C0C12, 0x33FFB3A8,
                         W, 0xFFFFD9D9, W, G_DISC_NOTE),
                 "com.netease.cloudmusic", "com.netease.cloudmusic.tv");
         put(new Brand("小米视频", "MI VIDEO",
-                        0xFF8F3400, 0xFFFF6900, 0xFF571F00, 0x66FFD9A8,
+                        0xFFD95D08, 0xFFB34B06, 0xFF8A3A04, 0x33FFD9A8,
                         W, 0xFFFFE3C2, W, G_SQUIRCLE_PLAY),
                 "com.miui.video", "com.xiaomi.mitv.videoplayer");
         put(new Brand("文件管理", "FILES",
-                        0xFF243B8F, 0xFF5E7CE6, 0xFF101E4D, 0x66B9C9FF,
+                        0xFF243B8F, 0xFF5E7CE6, 0xFF101E4D, 0x33B9C9FF,
                         0xFFFFC94D, 0xFFFFE3A8, W, G_FOLDER),
                 "com.tcl.filemanager", "com.estrongs.android.pop",
                 "com.mixplorer", "com.android.documentsui",
@@ -209,16 +209,16 @@ final class TileArt {
                 "com.android.settings", "com.tcl.settings",
                 "com.google.android.tv.settings", "com.android.tv.settings");
         put(new Brand("应用商店", "STORE",
-                        0xFF0B5563, 0xFF12A5BC, 0xFF04262C, 0x66A8F0F2,
+                        0xFF0B5563, 0xFF12A5BC, 0xFF04262C, 0x33A8F0F2,
                         W, 0xFFC9FBFF, W, G_BAG),
                 "com.android.vending", "com.tcl.appstore", "com.xiaomi.market");
         put(new Brand("浏览器", "BROWSER",
-                        0xFF0B3D91, 0xFF0A84FF, 0xFF041E4D, 0x668FCBFF,
+                        0xFF0B3D91, 0xFF0A84FF, 0xFF041E4D, 0x338FCBFF,
                         W, 0xFF9FD8FF, W, G_GLOBE),
                 "com.android.chrome", "org.mozilla.firefox", "com.tcl.browser",
                 "com.microsoft.emmx");
         put(new Brand("投屏", "CAST",
-                        0xFF2B2A6E, 0xFF5E5CE6, 0xFF12113D, 0x66C2C2FF,
+                        0xFF2B2A6E, 0xFF5E5CE6, 0xFF12113D, 0x33C2C2FF,
                         W, 0xFFC2C2FF, W, G_CAST),
                 "com.tcl.cast", "com.google.android.apps.chromecast.app");
     }
@@ -262,52 +262,22 @@ final class TileArt {
         c.drawRect(0, 0, w, h, p);
         p.setShader(null);
 
-        // 3) 右侧超大标志水印（极淡，营造景深）
-        c.save();
-        c.translate(w * 0.86f, h * 0.30f);
-        c.scale(2.6f, 2.6f);
-        drawGlyph(c, b, 0f, 0f, 62f, 0x14FFFFFF, 0x0FFFFFFF);
-        c.restore();
 
         // 4) 居中品牌标志（带柔和投影）
         c.save();
         c.translate(0f, 6f);
-        drawGlyph(c, b, w / 2f, h * 0.37f, 62f, 0x40000000, 0x40000000);
+        drawGlyph(c, b, w / 2f, h * 0.50f, 84f, 0x38000000, 0x38000000);
         c.restore();
-        drawGlyph(c, b, w / 2f, h * 0.37f, 62f, b.glyph, b.accent);
+        drawGlyph(c, b, w / 2f, h * 0.50f, 84f, b.glyph, b.accent);
 
-        // 5) 字标：居中、克制字重；英文副标字距拉开
-        boolean wordmarkOnly = b.glyphId == G_WORDMARK;
-        if (!wordmarkOnly) {
-            p.setColor(b.text);
-            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            p.setTextAlign(Paint.Align.CENTER);
-            p.setLetterSpacing(0.04f);
-            p.setTextSize(fitTextSize(p, b.name, w * 0.78f, 54f));
-            if (b.text == W) {
-                p.setShadowLayer(12f, 0f, 4f, 0x66000000);
-            }
-            c.drawText(b.name, w / 2f, h * 0.785f, p);
-            p.clearShadowLayer();
-            if (b.sub.length() > 0) {
-                p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(21f);
-                p.setLetterSpacing(0.42f);
-                p.setColor(withAlpha(b.text, 0xB8));
-                // 字距会让居中偏右半个字距，左移补偿
-                c.drawText(b.sub, w / 2f - 21f * 0.42f / 2f, h * 0.87f, p);
-            }
-            p.setLetterSpacing(0f);
-            p.setTextAlign(Paint.Align.LEFT);
-        }
 
         // 6) 顶部玻璃高光（斜切柔光带）+ 底部暗角
         p.setShader(new LinearGradient(0, 0, 0, h * 0.52f,
-                new int[]{0x2EFFFFFF, 0x00FFFFFF},
+                new int[]{0x1CFFFFFF, 0x00FFFFFF},
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h * 0.52f, p);
         p.setShader(new LinearGradient(0, h * 0.62f, 0, h,
-                new int[]{0x00000000, 0x38000000},
+                new int[]{0x00000000, 0x2A000000},
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
         p.setShader(null);
