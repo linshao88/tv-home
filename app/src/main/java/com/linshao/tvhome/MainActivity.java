@@ -23,6 +23,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -43,6 +44,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.VideoView;
 
 import java.text.Collator;
 import java.text.SimpleDateFormat;
@@ -82,12 +84,28 @@ public class MainActivity extends Activity {
     private int lastFocusCenterY = -1;
     private boolean firstRender = true;
     private FrameLayout rootLayout;
+    private WallpaperView wallpaperView;
+    private VideoView dynamicVideo;
+    private View dynamicScrim;
+    private boolean dynamicShowing = false;
+    private boolean dynamicPrepared = false;
+    private int dynamicIndex = 0;
     private ScreensaverView screensaverView;
     private boolean screensaverShowing = false;
     private static final String PREFS = "tvhome";
     private static final String KEY_IDLE_MINUTES = "idle_minutes";
+    private static final String KEY_WALLPAPER = "wallpaper_id";
+    private static final String KEY_BING_DATE = "bing_date";
+    private static final String KEY_DYNAMIC = "dynamic_wallpaper";
+    private static final long DYNAMIC_DELAY_MS = 10000L;
     private static final int DEFAULT_IDLE_MINUTES = 3;
 
+    private final Runnable dynamicRunnable = new Runnable() {
+        @Override
+        public void run() {
+            startDynamicWallpaper();
+        }
+    };
     private final Runnable idleRunnable = new Runnable() {
         @Override
         public void run() {
@@ -144,6 +162,7 @@ public class MainActivity extends Activity {
             reloadApps();
         }
         resetIdleTimer();
+        scheduleDynamicWallpaper();
     }
 
     @Override
@@ -151,6 +170,8 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(clockTick);
         handler.removeCallbacks(idleRunnable);
+        handler.removeCallbacks(dynamicRunnable);
+        stopDynamicWallpaper();
         hideScreensaver();
     }
 
@@ -188,8 +209,10 @@ public class MainActivity extends Activity {
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             resetIdleTimer();
+            stopDynamicWallpaper();
+            scheduleDynamicWallpaper();
             if (event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
-                showScreensaverSettings();
+                showSettings();
                 return true;
             }
         }
@@ -221,6 +244,8 @@ public class MainActivity extends Activity {
 
     private void showScreensaver() {
         if (screensaverShowing || rootLayout == null) return;
+        handler.removeCallbacks(dynamicRunnable);
+        stopDynamicWallpaper();
         if (screensaverView == null) {
             screensaverView = new ScreensaverView(this);
             screensaverView.setVisibility(View.GONE);
@@ -244,6 +269,7 @@ public class MainActivity extends Activity {
             screensaverView.stop();
             screensaverView.setVisibility(View.GONE);
         }
+        scheduleDynamicWallpaper();
     }
 
     private void showScreensaverSettings() {
@@ -278,6 +304,288 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+
+    // ------------------------------------------------------------ 设置/壁纸
+
+    private int wallpaperId() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(KEY_WALLPAPER, 0);
+    }
+
+    private boolean dynamicEnabled() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_DYNAMIC, true);
+    }
+
+    private void showSettings() {
+        final String[] items = {
+                "壁纸：" + Wallpapers.nameOf(wallpaperId()),
+                "动态壁纸（停留 10 秒播放航拍）：" + (dynamicEnabled() ? "开" : "关"),
+                "壁纸引擎（Wallpaper Engine）",
+                "航拍屏保"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("设置")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            showWallpaperSettings();
+                        } else if (which == 1) {
+                            boolean next = !dynamicEnabled();
+                            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                    .putBoolean(KEY_DYNAMIC, next).apply();
+                            if (!next) {
+                                stopDynamicWallpaper();
+                                handler.removeCallbacks(dynamicRunnable);
+                            } else {
+                                scheduleDynamicWallpaper();
+                            }
+                            Toast.makeText(MainActivity.this,
+                                    "动态壁纸" + (next ? "已开启" : "已关闭"),
+                                    Toast.LENGTH_SHORT).show();
+                        } else if (which == 2) {
+                            showWallpaperEngine();
+                        } else {
+                            showScreensaverSettings();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void showWallpaperSettings() {
+        final int[] ids = new int[Wallpapers.NAMES.length + 3];
+        final String[] labels = new String[ids.length];
+        for (int i = 0; i < Wallpapers.NAMES.length; i++) {
+            ids[i] = i;
+            labels[i] = Wallpapers.NAMES[i];
+        }
+        ids[ids.length - 3] = Wallpapers.PARTICLES;
+        labels[labels.length - 3] = "星空粒子（动态）";
+        ids[ids.length - 2] = Wallpapers.BING;
+        labels[labels.length - 2] = "必应每日壁纸（联网更新）";
+        ids[ids.length - 1] = Wallpapers.SYSTEM_LIVE;
+        labels[labels.length - 1] = "系统动态壁纸（壁纸引擎）";
+        int current = wallpaperId();
+        int checked = 0;
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == current) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择壁纸")
+                .setSingleChoiceItems(labels, checked,
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                dialog.dismiss();
+                                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                        .putInt(KEY_WALLPAPER, ids[which]).apply();
+                                applyWallpaper();
+                                Toast.makeText(MainActivity.this,
+                                        "壁纸：" + labels[which],
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                .show();
+    }
+
+
+    /**
+     * 壁纸引擎对接：检测 Wallpaper Engine 安卓版，装了就打开它选壁纸，
+     * 没装提示安装。选好后回本桌面把壁纸切到「系统动态壁纸」即可透出。
+     * 注意：不能内嵌 Wallpaper Engine 的壁纸库，只能通过系统动态壁纸机制对接。
+     */
+    private void showWallpaperEngine() {
+        final String pkg = "io.wallpaperengine.weclient";
+        PackageManager pm = getPackageManager();
+        Intent launch = pm.getLaunchIntentForPackage(pkg);
+        if (launch != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("壁纸引擎")
+                    .setMessage("已检测到 Wallpaper Engine。打开它选一张动态壁纸"
+                            + "并设为系统壁纸，回到桌面后在「壁纸」里切到"
+                            + "「系统动态壁纸」，桌面背景就会透出它。")
+                    .setPositiveButton("打开 Wallpaper Engine",
+                            new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface dialog, int which) {
+                                    try {
+                                        startActivity(pm.getLaunchIntentForPackage(pkg));
+                                    } catch (Exception e) {
+                                        Toast.makeText(MainActivity.this,
+                                                "打开失败", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                            })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } else {
+            new AlertDialog.Builder(this)
+                    .setTitle("壁纸引擎")
+                    .setMessage("未检测到 Wallpaper Engine 安卓版。装好后在这里一键"
+                            + "打开选壁纸，再把本桌面壁纸切到「系统动态壁纸」"
+                            + "即可对接。也可以先用自带的「星空粒子」动态壁纸。")
+                    .setPositiveButton("去官网下载",
+                            new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface dialog, int which) {
+                                    Intent i = new Intent(Intent.ACTION_VIEW,
+                                            Uri.parse("https://www.wallpaperengine.io/android"));
+                                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    try {
+                                        startActivity(i);
+                                    } catch (Exception e) {
+                                        Toast.makeText(MainActivity.this,
+                                                "没有可用的浏览器", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                            })
+                    .setNegativeButton("取消", null)
+                    .show();
+        }
+    }
+
+    /** 按持久化选择应用壁纸；必应壁纸先用缓存、后台刷新，失败回退内置「深空」。 */
+    private void applyWallpaper() {
+        if (wallpaperView == null) return;
+        final int id = wallpaperId();
+        if (id == Wallpapers.SYSTEM_LIVE) {
+            // 壁纸引擎对接：窗口透明，透出系统当前动态壁纸
+            getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+            getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0x00000000));
+            wallpaperView.setVisibility(View.GONE);
+            stopDynamicWallpaper();
+            handler.removeCallbacks(dynamicRunnable);
+            return;
+        }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+        wallpaperView.setVisibility(View.VISIBLE);
+        if (id == Wallpapers.PARTICLES) {
+            wallpaperView.setAnimated(true);
+            return;
+        }
+        wallpaperView.setAnimated(false);
+        if (id != Wallpapers.BING) {
+            wallpaperView.setScene(id);
+            return;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int reqW = Math.min(dm.widthPixels, 1920);
+        final int reqH = Math.min(dm.heightPixels, 1080);
+        Bitmap cached = Wallpapers.cachedBing(this, reqW, reqH);
+        if (cached != null) {
+            wallpaperView.setBitmap(cached);
+        } else {
+            wallpaperView.setScene(0);
+        }
+        String savedDate = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_BING_DATE, "");
+        if (cached != null && Wallpapers.today().equals(savedDate)) {
+            return; // 今天的已缓存，不重复下载
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap bmp = Wallpapers.fetchBing(
+                        MainActivity.this, reqW, reqH);
+                if (bmp == null) return;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_BING_DATE, Wallpapers.today()).apply();
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (wallpaperId() == Wallpapers.BING && wallpaperView != null) {
+                            wallpaperView.setBitmap(bmp);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    // ------------------------------------------------------------ 动态壁纸
+
+    private void setupDynamicVideo() {
+        dynamicVideo.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(MediaPlayer mp) {
+                mp.setVolume(0f, 0f);
+                mp.setLooping(false);
+                dynamicPrepared = true;
+                if (dynamicShowing) {
+                    dynamicVideo.setVisibility(View.VISIBLE);
+                    dynamicScrim.setAlpha(0f);
+                    dynamicScrim.setVisibility(View.VISIBLE);
+                    dynamicScrim.animate().alpha(1f).setDuration(900).start();
+                    dynamicVideo.start();
+                }
+            }
+        });
+        dynamicVideo.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+            @Override
+            public void onCompletion(MediaPlayer mp) {
+                if (dynamicShowing) playDynamicClip();
+            }
+        });
+        dynamicVideo.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(MediaPlayer mp, int what, int extra) {
+                // 动态壁纸播不出来就安静停掉，露出静态壁纸
+                stopDynamicWallpaper();
+                return true;
+            }
+        });
+    }
+
+    private void scheduleDynamicWallpaper() {
+        handler.removeCallbacks(dynamicRunnable);
+        int wid = wallpaperId();
+        if (wid == Wallpapers.SYSTEM_LIVE || wid == Wallpapers.PARTICLES) {
+            return;
+        }
+        if (dynamicEnabled() && hasWindowFocus() && !screensaverShowing) {
+            handler.postDelayed(dynamicRunnable, DYNAMIC_DELAY_MS);
+        }
+    }
+
+    private void startDynamicWallpaper() {
+        if (dynamicShowing || screensaverShowing || dynamicVideo == null) return;
+        if (!dynamicEnabled() || !hasWindowFocus()) return;
+        dynamicShowing = true;
+        dynamicPrepared = false;
+        playDynamicClip();
+    }
+
+    private void playDynamicClip() {
+        dynamicIndex = (dynamicIndex + 1) % ScreensaverView.CLIPS.length;
+        try {
+            dynamicVideo.setVideoURI(
+                    Uri.parse(ScreensaverView.CLIPS[dynamicIndex].url));
+        } catch (Exception e) {
+            stopDynamicWallpaper();
+        }
+    }
+
+    private void stopDynamicWallpaper() {
+        if (!dynamicShowing) return;
+        dynamicShowing = false;
+        dynamicPrepared = false;
+        if (dynamicVideo != null) {
+            try {
+                dynamicVideo.stopPlayback();
+            } catch (Exception ignored) {
+            }
+            dynamicVideo.setVisibility(View.GONE);
+        }
+        if (dynamicScrim != null) {
+            dynamicScrim.animate().cancel();
+            dynamicScrim.setVisibility(View.GONE);
+        }
+    }
+
     // ------------------------------------------------------------------ UI
 
     private int dp(float v) {
@@ -287,10 +595,28 @@ public class MainActivity extends Activity {
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
         rootLayout = root;
-        root.addView(new WallpaperView(this),
+        wallpaperView = new WallpaperView(this);
+        root.addView(wallpaperView,
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 动态壁纸层：停留 10 秒后航拍视频在磁贴后播放
+        dynamicVideo = new VideoView(this);
+        dynamicVideo.setVisibility(View.GONE);
+        dynamicVideo.setFocusable(false);
+        dynamicVideo.setClickable(false);
+        root.addView(dynamicVideo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        dynamicScrim = new View(this);
+        dynamicScrim.setBackgroundColor(0x59000000);
+        dynamicScrim.setVisibility(View.GONE);
+        root.addView(dynamicScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        setupDynamicVideo();
+        applyWallpaper();
 
         scrollView = new SmoothScrollView(this);
         scrollView.setFillViewport(true);
@@ -336,7 +662,7 @@ public class MainActivity extends Activity {
         focusSubView = new TextView(this);
         focusSubView.setTextColor(0xB3FFFFFF);
         focusSubView.setTextSize(14);
-        focusSubView.setText("方向键移动 · OK 打开 · 长按 OK 菜单 · 菜单键屏保设置");
+        focusSubView.setText("方向键移动 · OK 打开 · 长按 OK 菜单 · 菜单键设置（壁纸/屏保）");
         titleBox.addView(focusNameView);
         titleBox.addView(focusSubView);
         topBar.addView(titleBox, new LinearLayout.LayoutParams(
@@ -795,57 +1121,144 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------- Wallpaper
 
-    /** 深色渐变 + 光晕壁纸，tvOS 氛围。 */
+    /** 壁纸层：内置场景代码绘制或必应壁纸位图，均预渲染缓存、零滚动开销。 */
     static class WallpaperView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int sceneId = 0;
+        private Bitmap bitmapOverride;
         private Bitmap cached;
+        private boolean animated = false;
+        private Bitmap particleBase;
+        private final float[][] particles = new float[130][4]; // x,y,r,speed
+        private final Paint particlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private long animStart;
 
         WallpaperView(Context context) {
             super(context);
+            java.util.Random rnd = new java.util.Random(42L);
+            for (int i = 0; i < particles.length; i++) {
+                particles[i][0] = rnd.nextFloat();
+                particles[i][1] = rnd.nextFloat();
+                particles[i][2] = 0.8f + rnd.nextFloat() * 2.2f;
+                particles[i][3] = 0.004f + rnd.nextFloat() * 0.014f;
+            }
+        }
+
+        /** 星空粒子动态壁纸：Canvas 低功耗动画（约 30fps，失焦自动停）。 */
+        void setAnimated(boolean on) {
+            animated = on;
+            if (on) {
+                animStart = System.currentTimeMillis();
+                particleBase = null;
+                invalidate();
+            }
+        }
+
+        void setScene(int id) {
+            sceneId = id;
+            bitmapOverride = null;
+            rebuild();
+        }
+
+        void setBitmap(Bitmap bmp) {
+            bitmapOverride = bmp;
+            rebuild();
+        }
+
+        private void rebuild() {
+            int w = getWidth();
+            int h = getHeight();
+            if (w > 0 && h > 0) {
+                cached = compose(w, h);
+            } else {
+                cached = null;
+            }
+            invalidate();
+        }
+
+        private Bitmap compose(int w, int h) {
+            if (bitmapOverride == null) {
+                return Wallpapers.render(sceneId, w, h);
+            }
+            // 必应图居中裁剪铺满 + 底部压暗保白字层次
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+            Canvas canvas = new Canvas(out);
+            float scale = Math.max((float) w / bitmapOverride.getWidth(),
+                    (float) h / bitmapOverride.getHeight());
+            float dw = bitmapOverride.getWidth() * scale;
+            float dh = bitmapOverride.getHeight() * scale;
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            canvas.drawBitmap(bitmapOverride, null,
+                    new android.graphics.RectF((w - dw) / 2f, (h - dh) / 2f,
+                            (w + dw) / 2f, (h + dh) / 2f), paint);
+            paint.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0x33000000, 0x00000000, 0x59000000},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, h, paint);
+            return out;
         }
 
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
             if (w > 0 && h > 0) {
-                // 壁纸只渲染一次成位图，滚动时零重绘开销
-                cached = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
-                drawScene(new Canvas(cached), w, h);
+                cached = compose(w, h);
             }
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
+            if (animated && getWidth() > 0 && getHeight() > 0) {
+                drawParticles(canvas);
+                if (isShown() && hasWindowFocus()) {
+                    postInvalidateDelayed(33L);
+                }
+                return;
+            }
             if (cached != null) {
                 canvas.drawBitmap(cached, 0, 0, null);
-            } else {
-                drawScene(canvas, getWidth(), getHeight());
+            } else if (getWidth() > 0 && getHeight() > 0) {
+                cached = compose(getWidth(), getHeight());
+                canvas.drawBitmap(cached, 0, 0, null);
             }
         }
 
-        private void drawScene(Canvas canvas, int w, int h) {
-            if (w == 0 || h == 0) return;
-            LinearGradient bg = new LinearGradient(0, 0, w * 0.35f, h,
-                    new int[]{0xFF0B1026, 0xFF1B2A5E, 0xFF3B1D5E},
-                    new float[]{0f, 0.55f, 1f},
-                    Shader.TileMode.CLAMP);
-            paint.setShader(bg);
-            canvas.drawRect(0, 0, w, h, paint);
-
-            drawGlow(canvas, w * 0.86f, h * 0.10f, h * 0.55f, 0x550A84FF);
-            drawGlow(canvas, w * 0.08f, h * 0.95f, h * 0.50f, 0x44BF5AF2);
-            drawGlow(canvas, w * 0.45f, h * 0.75f, h * 0.40f, 0x3330D158);
-            paint.setShader(null);
-        }
-
-        private void drawGlow(Canvas canvas, float cx, float cy, float r, int color) {
-            RadialGradient g = new RadialGradient(cx, cy, r,
-                    new int[]{color, 0x00000000},
-                    new float[]{0f, 1f},
-                    Shader.TileMode.CLAMP);
-            paint.setShader(g);
-            canvas.drawCircle(cx, cy, r, paint);
+        private void drawParticles(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (particleBase == null
+                    || particleBase.getWidth() != w
+                    || particleBase.getHeight() != h) {
+                particleBase = Wallpapers.render(4, w, h);
+            }
+            canvas.drawBitmap(particleBase, 0, 0, null);
+            float t = (System.currentTimeMillis() - animStart) / 1000f;
+            // 流动光晕
+            for (int i = 0; i < 3; i++) {
+                float cx = w * (0.5f + 0.36f
+                        * (float) Math.sin(t * 0.11f + i * 2.1f));
+                float cy = h * (0.45f + 0.30f
+                        * (float) Math.cos(t * 0.09f + i * 1.7f));
+                int[] cols = {0x2E0A84FF, 0x2EBF5AF2, 0x2430D158};
+                particlePaint.setShader(new RadialGradient(cx, cy, h * 0.42f,
+                        new int[]{cols[i], 0x00000000},
+                        new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+                canvas.drawCircle(cx, cy, h * 0.42f, particlePaint);
+            }
+            particlePaint.setShader(null);
+            // 上升星尘粒子（呼吸闪烁）
+            for (int i = 0; i < particles.length; i++) {
+                float[] pt = particles[i];
+                float y = (pt[1] - t * pt[3]) % 1f;
+                if (y < 0) y += 1f;
+                float x = pt[0] + 0.012f
+                        * (float) Math.sin(t * 0.5f + i);
+                float twinkle = 0.45f + 0.55f
+                        * (float) Math.abs(Math.sin(t * 0.9f + i * 1.3f));
+                int a = (int) (twinkle * 220);
+                particlePaint.setColor((a << 24) | 0xFFFFFF);
+                canvas.drawCircle(x * w, y * h, pt[2], particlePaint);
+            }
         }
     }
 }

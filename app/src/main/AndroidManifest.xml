@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.linshao.tvhome"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -22,6 +22,8 @@
 
     <!-- 查询其他应用（Android 11+ 包可见性） -->
     <queries>
+        <!-- 检测 Wallpaper Engine 安卓版（壁纸引擎对接） -->
+        <package android:name="io.wallpaperengine.weclient" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
