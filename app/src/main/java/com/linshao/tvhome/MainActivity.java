@@ -485,6 +485,7 @@ public class MainActivity extends Activity {
     }
 
     private void showScreensaverSettings() {
+        ensureComponentEnabled(AerialDreamService.class);
         final int[] options = {0, 1, 3, 5, 10};
         final String[] labels = {
                 "关闭屏保", "闲置 1 分钟", "闲置 3 分钟（默认）",
@@ -655,6 +656,24 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_LONG).show();
     }
 
+
+    /**
+     * 深度伪装版（disguised2）里无障碍/屏保/通知监听等组件在
+     * manifest 中默认 enabled=false，降低国产系统安装拦截概率；
+     * 用户真正要用时，在打开对应系统设置页前先把组件启用，
+     * 这样它才会出现在系统设置列表里。普通版组件本就启用，
+     * 这里重复启用无副作用。
+     */
+    private void ensureComponentEnabled(Class<?> cls) {
+        try {
+            getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(this, cls),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
+        } catch (Exception ignored) {
+        }
+    }
+
     /**
      * 手机遥控设置：服务开关、访问地址（大字 + 二维码）、配对码、
      * 配对开关、无障碍注入引导。手机与电视同一局域网，扫码或输
@@ -809,6 +828,7 @@ public class MainActivity extends Activity {
      * 前台包名、不读屏幕内容，遥控注入才需要读焦点节点。
      */
     private void showGuardSettings() {
+        ensureComponentEnabled(GuardService.class);
         boolean guardOn = Guard.isGuardEnabled(this);
         boolean serviceOn = GuardService.instance != null
                 || Guard.isServiceEnabled(this, GuardService.class);
@@ -872,6 +892,8 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         try {
+                            ensureComponentEnabled(
+                                    RemoteKeysService.class);
                             Intent intent = new Intent(
                                     Settings.ACTION_ACCESSIBILITY_SETTINGS);
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -2826,6 +2848,7 @@ public class MainActivity extends Activity {
     }
 
     private void showNowPlayingSettings() {
+        ensureComponentEnabled(MediaListenerService.class);
         if (hasNotificationAccess()) {
             Toast.makeText(this, "已授权，正在播放时会显示标题",
                     Toast.LENGTH_SHORT).show();

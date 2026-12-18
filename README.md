@@ -148,6 +148,16 @@ adb shell cmd package set-home-activity com.linshao.tvhome/.HomeActivity
 
 想恢复普通应用状态，在设置里再点一次「桌面模式」停用即可。包名不变（`com.linshao.tvhome`），数据和后续覆盖升级不受影响。
 
+**1.8 伪装版在 TCL Q9K 灵控上实测仍被拦截**（同一句「系统已禁止安装该软件包」），说明灵控不只看 HOME 类别。1.9 起另有深度伪装版 `tvhome-disguised2.apk`（构建脚本 `build-disguised2.sh`，变体文件在 `variants/disguised2/`），逐项去掉可疑特征：
+
+- 包名换中性 `com.linshao.tvassistant`（无 tvhome），应用名「TV助手」（无「桌面」），图标换中性图
+- 去掉 `LEANBACK_LAUNCHER` 类别、leanback feature 和 TV banner，只留普通 `LAUNCHER`
+- 权限只留 `INTERNET` + `ACCESS_NETWORK_STATE`，去掉 `QUERY_ALL_PACKAGES`、`RECEIVE_BOOT_COMPLETED`（应用列表靠 `<queries>` 声明 MAIN+LAUNCHER 枚举）
+- 无障碍保活/遥控注入、航拍屏保 DreamService、通知监听、开机广播组件全部 `android:enabled="false"`，在应用内打开对应设置页时才自动启用，之后才会出现在系统设置列表里
+- HOME 仍只挂在默认禁用的 `.HomeActivity` alias 上，装好后设置 →「桌面模式（HOME）」启用，再按主页键选「TV助手」→「始终」，或 ADB 指定 `adb shell cmd package set-home-activity com.linshao.tvassistant/.HomeActivity`
+
+代价：包名不同，与普通版数据不互通、不能互相覆盖升级；开机自启广播被禁用且无开机权限，开机自启在此版本不生效，靠无障碍保活顶替。深度伪装版能否过灵控拦截以真机实测为准；仍被拦就只能走 ADB 安装（见下）。
+
 ### TCL Q9K 打开 ADB
 
 1. 设置 → 系统 → 关于本机 → 本机信息
@@ -183,6 +193,8 @@ export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
 ./build.sh
 # 产物：build/tvhome-debug.apk（debug 签名，keystore 固定在仓库外层 ../debug.keystore，保证签名一致可覆盖升级）
+./build-disguised2.sh
+# 深度伪装版：复制源码改包名 com.linshao.tvassistant + 覆盖 variants/disguised2/，产物 ../tvhome-disguised2.apk
 ```
 
 图标与 banner 由 `tools/make_icons.py` 生成（需要 Pillow）；效果图由 `tools/mockup.html` 用无头 Chromium 截图生成。

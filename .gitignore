@@ -3,3 +3,4 @@ build/
 *.keystore
 .gradle/
 local.properties
+build-disguised2/
