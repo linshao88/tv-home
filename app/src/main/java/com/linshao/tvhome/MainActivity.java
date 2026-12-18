@@ -23,11 +23,22 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.content.ClipData;
+import android.content.ComponentName;
+import android.content.ClipboardManager;
+import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.StatFs;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -40,6 +51,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -48,6 +60,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.URL;
 import java.text.Collator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -57,6 +78,8 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -88,6 +111,25 @@ public class MainActivity extends Activity {
     private final Map<View, CellInfo> cellInfo = new HashMap<View, CellInfo>();
     private final List<View> dockCells = new ArrayList<View>();
     private final List<View> gridCells = new ArrayList<View>();
+    private final List<View> recentCells = new ArrayList<View>();
+    private LinearLayout recentBox;
+    private LinearLayout recentRow;
+    private TextView nowPlayingView;
+    private String nowPlayingPkg;
+    private boolean recentDirty = false;
+    private boolean focusPreferRecent = false;
+    private boolean weatherFetching = false;
+    private boolean weatherFetchFailed = false;
+    private String lunarCacheDay;
+    private String lunarCacheText;
+    private LinearLayout widgetCard;
+    private TextView weatherView;
+    private TextView lunarView;
+    private TextView networkView;
+    private TextView storageView;
+    private LinearLayout profileChip;
+    private View profileDot;
+    private TextView profileNameView;
     private List<AppEntry> apps = new ArrayList<AppEntry>();
     private boolean appsDirty = true;
     private String lastFocusedPackage;
@@ -117,6 +159,16 @@ public class MainActivity extends Activity {
     private static final String KEY_BING_DATE = "bing_date";
     private static final String KEY_DYNAMIC = "dynamic_wallpaper";
     private static final String KEY_DOCK_PINS = "dock_pins";
+    private static final String KEY_RECENT = "recent_apps";
+    private static final String KEY_PROFILES = "profiles";
+    private static final String KEY_CURRENT_PROFILE = "current_profile";
+    private static final String KEY_WIDGETS_MASK = "widgets_mask";
+    private static final String KEY_WEATHER_CITY = "weather_city";
+    private static final String KEY_WEATHER_CUSTOM = "weather_custom";
+    private static final String KEY_WEATHER_SUMMARY = "weather_summary";
+    private static final String KEY_WEATHER_TIME = "weather_time";
+    private static final String KEY_WEATHER_CITY_KEY = "weather_city_key";
+    private static final long WEATHER_CACHE_MS = 30L * 60L * 1000L;
     private static final long DYNAMIC_DELAY_MS = 10000L;
     private static final int DEFAULT_IDLE_MINUTES = 3;
 
@@ -178,8 +230,18 @@ public class MainActivity extends Activity {
         super.onResume();
         handler.removeCallbacks(clockTick);
         handler.post(clockTick);
+        updateWidgets();
+        maybeFetchWeather();
+        updateNowPlaying();
+        if (recentDirty) {
+            focusPreferRecent = true;
+        }
         if (appsDirty) {
             reloadApps();
+            recentDirty = false;
+        } else if (recentDirty && !apps.isEmpty()) {
+            recentDirty = false;
+            renderApps();
         }
         resetIdleTimer();
         scheduleDynamicWallpaper();
@@ -344,8 +406,19 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ 设置/壁纸
 
     private int wallpaperId() {
-        return getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getInt(KEY_WALLPAPER, 0);
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String key = KEY_WALLPAPER + "_" + currentProfile().id;
+        if (prefs.contains(key)) return prefs.getInt(key, 0);
+        // 默认档案回退旧版全局壁纸选择，升级不丢设置
+        if ("default".equals(currentProfile().id)) {
+            return prefs.getInt(KEY_WALLPAPER, 0);
+        }
+        return 0;
+    }
+
+    private void setWallpaperId(int id) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putInt(KEY_WALLPAPER + "_" + currentProfile().id, id).apply();
     }
 
     private boolean dynamicEnabled() {
@@ -355,10 +428,16 @@ public class MainActivity extends Activity {
 
     private void showSettings() {
         final String[] items = {
+                "档案：" + currentProfile().name,
+                "小组件（天气 / 农历 / 网络 / 存储）",
+                "天气城市：" + weatherCityName(),
                 "壁纸：" + Wallpapers.nameOf(wallpaperId()),
                 "动态壁纸（停留 10 秒播放航拍）：" + (dynamicEnabled() ? "开" : "关"),
                 "壁纸引擎（Wallpaper Engine）",
-                "航拍屏保"
+                "航拍屏保",
+                "正在播放标题：" + (hasNotificationAccess() ? "已授权" : "未授权（点此去授权）"),
+                "最近使用：清除记录",
+                "隐私清理（广告 / 推送 / 推荐 / 统计）"
         };
         new AlertDialog.Builder(this)
                 .setTitle("设置")
@@ -366,8 +445,14 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
-                            showWallpaperSettings();
+                            showProfileSettings();
                         } else if (which == 1) {
+                            showWidgetSettings();
+                        } else if (which == 2) {
+                            showWeatherCitySettings();
+                        } else if (which == 3) {
+                            showWallpaperSettings();
+                        } else if (which == 4) {
                             boolean next = !dynamicEnabled();
                             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                     .putBoolean(KEY_DYNAMIC, next).apply();
@@ -380,10 +465,20 @@ public class MainActivity extends Activity {
                             Toast.makeText(MainActivity.this,
                                     "动态壁纸" + (next ? "已开启" : "已关闭"),
                                     Toast.LENGTH_SHORT).show();
-                        } else if (which == 2) {
+                        } else if (which == 5) {
                             showWallpaperEngine();
-                        } else {
+                        } else if (which == 6) {
                             showScreensaverSettings();
+                        } else if (which == 7) {
+                            showNowPlayingSettings();
+                        } else if (which == 8) {
+                            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                    .remove(KEY_RECENT).apply();
+                            renderApps();
+                            Toast.makeText(MainActivity.this,
+                                    "最近使用记录已清除", Toast.LENGTH_SHORT).show();
+                        } else {
+                            showPrivacyCleaner();
                         }
                     }
                 })
@@ -415,8 +510,7 @@ public class MainActivity extends Activity {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 dialog.dismiss();
-                                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                                        .putInt(KEY_WALLPAPER, ids[which]).apply();
+                                setWallpaperId(ids[which]);
                                 applyWallpaper();
                                 Toast.makeText(MainActivity.this,
                                         "壁纸：" + labels[which],
@@ -692,6 +786,10 @@ public class MainActivity extends Activity {
         statusLp.topMargin = dp(46);
         homePage.addView(statusView, statusLp);
 
+        buildProfileChip(homePage);
+        buildWidgetCard(homePage);
+        buildRecentRow(homePage);
+
         // 焦点应用名：Dock 上方居中淡入（磁贴本身无标签，保持干净）
         dockNameView = new TextView(this);
         dockNameView.setTextColor(Color.WHITE);
@@ -727,7 +825,7 @@ public class MainActivity extends Activity {
         TextView hint = new TextView(this);
         hint.setTextColor(0x80FFFFFF);
         hint.setTextSize(12);
-        hint.setText("↓ 全部应用 · 长按 OK 菜单 · 菜单键设置");
+        hint.setText("↑ 最近使用 · ↓ 全部应用 · 长按 OK 菜单 · 菜单键设置");
         hint.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
         hint.setClickable(true);
         hint.setOnClickListener(new View.OnClickListener() {
@@ -846,11 +944,16 @@ public class MainActivity extends Activity {
         cellInfo.clear();
         dockCells.clear();
         gridCells.clear();
+        recentCells.clear();
         dockLayout.removeAllViews();
         gridContent.removeAllViews();
+        if (recentRow != null) recentRow.removeAllViews();
         updateClock();
+        updateProfileChip();
+        updateWidgets();
 
         if (apps.isEmpty()) {
+            if (recentBox != null) recentBox.setVisibility(View.GONE);
             TextView empty = new TextView(this);
             empty.setTextColor(0xCCFFFFFF);
             empty.setTextSize(18);
@@ -874,6 +977,9 @@ public class MainActivity extends Activity {
             dockLayout.addView(cell, lp);
             dockCells.add(cell);
         }
+
+        // ---- 最近使用行（Dock 上方，最多 8 个）
+        renderRecentRow(widthDp);
 
         // ---- 全部应用网格：5 列
         int cols = 5;
@@ -904,7 +1010,18 @@ public class MainActivity extends Activity {
         }
 
         // 焦点恢复：当前页里找上次焦点应用，否则该页第一个
-        List<View> pageCells = gridShowing ? gridCells : dockCells;
+        // 从应用返回桌面时优先落到「最近使用」里的那个应用，方便继续观看
+        List<View> pageCells;
+        if (gridShowing) {
+            pageCells = gridCells;
+        } else if (focusPreferRecent) {
+            pageCells = new ArrayList<View>(recentCells);
+            pageCells.addAll(dockCells);
+        } else {
+            pageCells = new ArrayList<View>(dockCells);
+            pageCells.addAll(recentCells);
+        }
+        focusPreferRecent = false;
         View target = null;
         if (lastFocusedPackage != null) {
             for (View c : pageCells) {
@@ -941,9 +1058,17 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ Dock 固定
 
+    private String dockPinsKey() {
+        return KEY_DOCK_PINS + "_" + currentProfile().id;
+    }
+
     private List<String> dockPins() {
-        String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getString(KEY_DOCK_PINS, "");
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String saved = prefs.getString(dockPinsKey(), null);
+        if (saved == null && "default".equals(currentProfile().id)) {
+            saved = prefs.getString(KEY_DOCK_PINS, "");
+        }
+        if (saved == null) saved = "";
         List<String> pins = new ArrayList<String>();
         if (saved != null && saved.length() > 0) {
             for (String p : saved.split(",")) {
@@ -997,7 +1122,7 @@ public class MainActivity extends Activity {
             sb.append(p);
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putString(KEY_DOCK_PINS, sb.toString()).apply();
+                .putString(dockPinsKey(), sb.toString()).apply();
         lastFocusedPackage = app.packageName;
         renderApps();
     }
@@ -1241,6 +1366,14 @@ public class MainActivity extends Activity {
         name.setShadowLayer(dp(5), 0, dp(1), 0x99000000);
         if (page == 0) {
             name.setVisibility(View.GONE);
+        } else if (page == 2) {
+            // 最近使用：名称常显（小字），一眼认出继续看哪个
+            name.setTextSize(12);
+            name.setAlpha(0.92f);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    dp(tileWDp), ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.topMargin = dp(6);
+            cell.addView(name, nlp);
         } else {
             name.setAlpha(0f);
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
@@ -1386,6 +1519,8 @@ public class MainActivity extends Activity {
         }
         if (gridClockView != null) gridClockView.setText(time);
         if (statusView != null) statusView.invalidate();
+        updateWidgets();
+        updateNowPlaying();
     }
 
     // ------------------------------------------------------------------ Apps
@@ -1451,9 +1586,11 @@ public class MainActivity extends Activity {
             } else {
                 startActivity(intent);
             }
+            recordLaunch(app.packageName);
         } catch (Exception e) {
             try {
                 startActivity(intent);
+                recordLaunch(app.packageName);
             } catch (Exception e2) {
                 Toast.makeText(this, "打开失败：" + app.label, Toast.LENGTH_SHORT).show();
             }
@@ -1530,6 +1667,1241 @@ public class MainActivity extends Activity {
                 return true;
             }
             return false;
+        }
+    }
+
+    // ------------------------------------------------------------ 档案
+
+    static class Profile {
+        String id;
+        String name;
+        int color;
+    }
+
+    private static final int[] PROFILE_COLORS = {
+            0xFF0A84FF, 0xFFFF9F0A, 0xFF30D158, 0xFFBF5AF2,
+            0xFFFF375F, 0xFF64D2FF, 0xFFFFD60A, 0xFF5E5CE6
+    };
+
+    private List<Profile> profiles() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String saved = prefs.getString(KEY_PROFILES, "");
+        List<Profile> list = new ArrayList<Profile>();
+        if (saved != null && saved.length() > 0) {
+            for (String part : saved.split(";")) {
+                String[] f = part.split("\\|", -1);
+                if (f.length >= 3 && f[0].length() > 0) {
+                    Profile pr = new Profile();
+                    pr.id = f[0];
+                    pr.name = f[1];
+                    try {
+                        pr.color = Integer.parseInt(f[2]);
+                    } catch (Exception e) {
+                        pr.color = PROFILE_COLORS[0];
+                    }
+                    list.add(pr);
+                }
+            }
+        }
+        if (list.isEmpty()) {
+            String[] names = {"默认", "家人", "儿童"};
+            String[] ids = {"default", "family", "kids"};
+            for (int i = 0; i < names.length; i++) {
+                Profile pr = new Profile();
+                pr.id = ids[i];
+                pr.name = names[i];
+                pr.color = PROFILE_COLORS[i];
+                list.add(pr);
+            }
+            saveProfiles(list);
+        }
+        return list;
+    }
+
+    private void saveProfiles(List<Profile> list) {
+        StringBuilder sb = new StringBuilder();
+        for (Profile pr : list) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(pr.id).append('|')
+                    .append(pr.name.replace("|", "").replace(";", ""))
+                    .append('|').append(pr.color);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_PROFILES, sb.toString()).apply();
+    }
+
+    private Profile currentProfile() {
+        String id = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_CURRENT_PROFILE, "default");
+        List<Profile> list = profiles();
+        for (Profile pr : list) {
+            if (pr.id.equals(id)) return pr;
+        }
+        return list.get(0);
+    }
+
+    private void switchProfile(Profile pr) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_CURRENT_PROFILE, pr.id).apply();
+        applyWallpaper();
+        scheduleDynamicWallpaper();
+        lastFocusedPackage = null;
+        renderApps();
+        Toast.makeText(this, "已切换档案：" + pr.name, Toast.LENGTH_SHORT).show();
+    }
+
+    private void buildProfileChip(FrameLayout home) {
+        profileChip = new LinearLayout(this);
+        profileChip.setOrientation(LinearLayout.HORIZONTAL);
+        profileChip.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable glass = new GradientDrawable();
+        glass.setColor(0x330A1220);
+        glass.setCornerRadius(dp(20));
+        glass.setStroke(dp(1), 0x4DFFFFFF);
+        profileChip.setBackground(glass);
+        profileChip.setPadding(dp(12), dp(7), dp(16), dp(7));
+        profileDot = new View(this);
+        profileChip.addView(profileDot, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        profileNameView = new TextView(this);
+        profileNameView.setTextColor(Color.WHITE);
+        profileNameView.setTextSize(15);
+        profileNameView.setTypeface(Typeface.DEFAULT_BOLD);
+        profileNameView.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.leftMargin = dp(9);
+        profileChip.addView(profileNameView, nlp);
+        profileChip.setClickable(true);
+        profileChip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showProfileSettings();
+            }
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(40);
+        home.addView(profileChip, lp);
+        updateProfileChip();
+    }
+
+    private void updateProfileChip() {
+        if (profileChip == null) return;
+        Profile pr = currentProfile();
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(pr.color);
+        dot.setStroke(dp(1), 0x66FFFFFF);
+        profileDot.setBackground(dot);
+        if (!pr.name.equals(profileNameView.getText().toString())) {
+            profileNameView.setText(pr.name);
+        }
+    }
+
+    private void showProfileSettings() {
+        final List<Profile> list = profiles();
+        final Profile current = currentProfile();
+        List<String> items = new ArrayList<String>();
+        for (Profile pr : list) {
+            items.add((pr.id.equals(current.id) ? "● " : "○ ") + pr.name
+                    + "（独立 Dock 与壁纸）");
+        }
+        items.add("＋ 新增档案");
+        items.add("重命名当前档案（" + current.name + "）");
+        items.add("删除当前档案（" + current.name + "）");
+        new AlertDialog.Builder(this)
+                .setTitle("档案切换")
+                .setItems(items.toArray(new CharSequence[0]),
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (which < list.size()) {
+                                    Profile pr = list.get(which);
+                                    if (!pr.id.equals(current.id)) {
+                                        switchProfile(pr);
+                                    }
+                                } else if (which == list.size()) {
+                                    showAddProfile();
+                                } else if (which == list.size() + 1) {
+                                    showRenameProfile(current);
+                                } else {
+                                    showDeleteProfile(current);
+                                }
+                            }
+                        })
+                .show();
+    }
+
+    private void showAddProfile() {
+        final EditText input = new EditText(this);
+        input.setHint("档案名字，如：爸爸 / 妈妈 / 客人");
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("新增档案")
+                .setView(input)
+                .setPositiveButton("添加", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String name = input.getText().toString().trim()
+                                .replace("|", "").replace(";", "");
+                        if (name.length() == 0) name = "新档案";
+                        List<Profile> list = profiles();
+                        Profile pr = new Profile();
+                        pr.id = "p" + System.currentTimeMillis();
+                        pr.name = name;
+                        pr.color = PROFILE_COLORS[list.size() % PROFILE_COLORS.length];
+                        list.add(pr);
+                        saveProfiles(list);
+                        switchProfile(pr);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showRenameProfile(final Profile current) {
+        final EditText input = new EditText(this);
+        input.setText(current.name);
+        input.setSelection(current.name.length());
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("重命名档案")
+                .setView(input)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String name = input.getText().toString().trim()
+                                .replace("|", "").replace(";", "");
+                        if (name.length() == 0) return;
+                        List<Profile> list = profiles();
+                        for (Profile pr : list) {
+                            if (pr.id.equals(current.id)) pr.name = name;
+                        }
+                        saveProfiles(list);
+                        updateProfileChip();
+                        Toast.makeText(MainActivity.this,
+                                "档案已改名：" + name, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showDeleteProfile(final Profile current) {
+        final List<Profile> list = profiles();
+        if (list.size() <= 1) {
+            Toast.makeText(this, "至少保留一个档案", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("删除档案")
+                .setMessage("删除「" + current.name
+                        + "」？它的 Dock 固定和壁纸选择会一并删除，其他档案不受影响。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        List<Profile> remain = new ArrayList<Profile>();
+                        for (Profile pr : list) {
+                            if (!pr.id.equals(current.id)) remain.add(pr);
+                        }
+                        saveProfiles(remain);
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .remove(KEY_DOCK_PINS + "_" + current.id)
+                                .remove(KEY_WALLPAPER + "_" + current.id)
+                                .apply();
+                        switchProfile(remain.get(0));
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ------------------------------------------------------------ 最近使用 / 继续观看
+
+    static class RecentEntry {
+        String pkg;
+        long last;
+        int count;
+    }
+
+    private Map<String, RecentEntry> recentMap() {
+        Map<String, RecentEntry> map = new LinkedHashMap<String, RecentEntry>();
+        String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_RECENT, "");
+        if (saved != null && saved.length() > 0) {
+            for (String part : saved.split(";")) {
+                String[] f = part.split("\\|", -1);
+                if (f.length >= 3 && f[0].length() > 0) {
+                    RecentEntry e = new RecentEntry();
+                    e.pkg = f[0];
+                    try {
+                        e.last = Long.parseLong(f[1]);
+                        e.count = Integer.parseInt(f[2]);
+                    } catch (Exception ignored) {
+                        continue;
+                    }
+                    map.put(e.pkg, e);
+                }
+            }
+        }
+        return map;
+    }
+
+    private void recordLaunch(String pkg) {
+        Map<String, RecentEntry> map = recentMap();
+        RecentEntry e = map.get(pkg);
+        if (e == null) {
+            e = new RecentEntry();
+            e.pkg = pkg;
+            e.count = 0;
+            map.put(pkg, e);
+        }
+        e.last = System.currentTimeMillis();
+        e.count++;
+        // 只保留最近 30 个，避免记录无限增长
+        List<RecentEntry> all = new ArrayList<RecentEntry>(map.values());
+        Collections.sort(all, new Comparator<RecentEntry>() {
+            @Override
+            public int compare(RecentEntry a, RecentEntry b) {
+                return Long.compare(b.last, a.last);
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(30, all.size()); i++) {
+            RecentEntry r = all.get(i);
+            if (sb.length() > 0) sb.append(';');
+            sb.append(r.pkg).append('|').append(r.last).append('|').append(r.count);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_RECENT, sb.toString()).apply();
+        recentDirty = true;
+    }
+
+    /** 最近使用排序：频率按 3 天半衰期衰减 + 近期打开加成，兼顾最近与常用。 */
+    private List<AppEntry> recentApps() {
+        Map<String, AppEntry> byPkg = new HashMap<String, AppEntry>();
+        for (AppEntry a : apps) byPkg.put(a.packageName, a);
+        final long now = System.currentTimeMillis();
+        List<RecentEntry> entries = new ArrayList<RecentEntry>();
+        for (RecentEntry e : recentMap().values()) {
+            if (byPkg.containsKey(e.pkg)) entries.add(e);
+        }
+        Collections.sort(entries, new Comparator<RecentEntry>() {
+            @Override
+            public int compare(RecentEntry a, RecentEntry b) {
+                double sa = recentScore(a, now);
+                double sb = recentScore(b, now);
+                if (sa != sb) return sa > sb ? -1 : 1;
+                return Long.compare(b.last, a.last);
+            }
+        });
+        List<AppEntry> result = new ArrayList<AppEntry>();
+        for (int i = 0; i < Math.min(8, entries.size()); i++) {
+            result.add(byPkg.get(entries.get(i).pkg));
+        }
+        return result;
+    }
+
+    private double recentScore(RecentEntry e, long now) {
+        double ageDays = Math.max(0, now - e.last) / 86400000.0;
+        double score = e.count * Math.pow(0.5, ageDays / 3.0);
+        if (ageDays < 1.0 / 24) score += 2.0;
+        else if (ageDays < 1) score += 1.0;
+        return score;
+    }
+
+    private void buildRecentRow(FrameLayout home) {
+        recentBox = new LinearLayout(this);
+        recentBox.setOrientation(LinearLayout.VERTICAL);
+        recentBox.setClipChildren(false);
+        recentBox.setClipToPadding(false);
+        recentBox.setVisibility(View.GONE);
+        TextView label = new TextView(this);
+        label.setText("最近使用");
+        label.setTextColor(0xD9FFFFFF);
+        label.setTextSize(14);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setLetterSpacing(0.08f);
+        label.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.leftMargin = dp(4);
+        llp.bottomMargin = dp(8);
+        recentBox.addView(label, llp);
+        recentRow = new LinearLayout(this);
+        recentRow.setOrientation(LinearLayout.HORIZONTAL);
+        recentRow.setClipChildren(false);
+        recentRow.setClipToPadding(false);
+        recentBox.addView(recentRow);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        // Dock 上方：给焦点应用名留出高度
+        lp.bottomMargin = dockBottomMargin() + dockHeightDp() + dp(46);
+        home.addView(recentBox, lp);
+
+        nowPlayingView = new TextView(this);
+        nowPlayingView.setTextColor(Color.WHITE);
+        nowPlayingView.setTextSize(15);
+        nowPlayingView.setTypeface(Typeface.DEFAULT_BOLD);
+        nowPlayingView.setSingleLine(true);
+        nowPlayingView.setEllipsize(TextUtils.TruncateAt.END);
+        nowPlayingView.setMaxWidth(dp(640));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0x400A1220);
+        pill.setCornerRadius(dp(20));
+        pill.setStroke(dp(1), 0x4DFFFFFF);
+        nowPlayingView.setBackground(pill);
+        nowPlayingView.setPadding(dp(18), dp(8), dp(18), dp(8));
+        nowPlayingView.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
+        nowPlayingView.setVisibility(View.GONE);
+        nowPlayingView.setFocusable(true);
+        nowPlayingView.setClickable(true);
+        nowPlayingView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (nowPlayingPkg == null) return;
+                for (AppEntry a : apps) {
+                    if (a.packageName.equals(nowPlayingPkg)) {
+                        launch(a, v);
+                        return;
+                    }
+                }
+                Intent i = getPackageManager()
+                        .getLaunchIntentForPackage(nowPlayingPkg);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(i);
+                        recordLaunch(nowPlayingPkg);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+        nowPlayingView.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(hasFocus ? 0x66FFFFFF : 0x400A1220);
+                bg.setCornerRadius(dp(20));
+                bg.setStroke(dp(hasFocus ? 2 : 1),
+                        hasFocus ? Color.WHITE : 0x4DFFFFFF);
+                v.setBackground(bg);
+                v.animate().scaleX(hasFocus ? 1.04f : 1f)
+                        .scaleY(hasFocus ? 1.04f : 1f)
+                        .setDuration(180).setInterpolator(SMOOTH_EASE).start();
+            }
+        });
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        nlp.bottomMargin = dockBottomMargin() + dockHeightDp() + dp(46) + dp(104);
+        home.addView(nowPlayingView, nlp);
+    }
+
+    private void renderRecentRow(int widthDp) {
+        if (recentBox == null || recentRow == null) return;
+        List<AppEntry> recent = recentApps();
+        if (recent.isEmpty()) {
+            recentBox.setVisibility(View.GONE);
+            return;
+        }
+        recentBox.setVisibility(View.VISIBLE);
+        int spacing = 12;
+        int tileW = (widthDp - 112 - 7 * spacing) / 8;
+        tileW = Math.min(tileW, 150);
+        int tileH = tileW * 9 / 16;
+        for (int i = 0; i < recent.size(); i++) {
+            View cell = makeCell(recent.get(i), tileW, tileH, i, 2, 0, i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(tileW), ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = dp(spacing);
+            recentRow.addView(cell, lp);
+            recentCells.add(cell);
+        }
+    }
+
+    private boolean hasNotificationAccess() {
+        try {
+            String enabled = android.provider.Settings.Secure.getString(
+                    getContentResolver(), "enabled_notification_listeners");
+            return enabled != null && enabled.contains(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showNowPlayingSettings() {
+        if (hasNotificationAccess()) {
+            Toast.makeText(this, "已授权，正在播放时会显示标题",
+                    Toast.LENGTH_SHORT).show();
+            updateNowPlaying();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("正在播放标题")
+                .setMessage("给「电视桌面」开通知使用权后，桌面能显示其他应用"
+                        + "正在播放的标题（继续观看）。本桌面不读通知内容。"
+                        + "不授权也不影响其他功能。")
+                .setPositiveButton("去授权", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            Intent i = new Intent(
+                                    "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this,
+                                    "打不开系统授权页", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("以后再说", null)
+                .show();
+    }
+
+    /** 读正在播放的媒体标题；没通知使用权时静默跳过，绝不崩。 */
+    private void updateNowPlaying() {
+        if (nowPlayingView == null) return;
+        try {
+            MediaSessionManager msm = (MediaSessionManager)
+                    getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) {
+                nowPlayingView.setVisibility(View.GONE);
+                return;
+            }
+            List<MediaController> controllers = msm.getActiveSessions(
+                    new ComponentName(this, MediaListenerService.class));
+            MediaController best = null;
+            String bestTitle = null;
+            String bestArtist = null;
+            for (MediaController c : controllers) {
+                MediaMetadata md = c.getMetadata();
+                if (md == null) continue;
+                String title = md.getString(MediaMetadata.METADATA_KEY_TITLE);
+                if (title == null || title.length() == 0) {
+                    title = md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+                }
+                if (title == null || title.length() == 0) continue;
+                PlaybackState state = c.getPlaybackState();
+                boolean playing = state != null
+                        && state.getState() == PlaybackState.STATE_PLAYING;
+                if (best == null || playing) {
+                    best = c;
+                    bestTitle = title;
+                    bestArtist = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    if (playing) break;
+                }
+            }
+            if (best == null) {
+                nowPlayingPkg = null;
+                nowPlayingView.setVisibility(View.GONE);
+                return;
+            }
+            nowPlayingPkg = best.getPackageName();
+            String text = "▶ 正在播放：" + bestTitle
+                    + (bestArtist != null && bestArtist.length() > 0
+                    ? " — " + bestArtist : "");
+            if (!text.equals(nowPlayingView.getText().toString())) {
+                nowPlayingView.setText(text);
+            }
+            nowPlayingView.setVisibility(View.VISIBLE);
+        } catch (SecurityException e) {
+            // 没有通知使用权：静默跳过
+            nowPlayingView.setVisibility(View.GONE);
+        } catch (Exception e) {
+            nowPlayingView.setVisibility(View.GONE);
+        }
+    }
+
+    // ------------------------------------------------------------ 小组件
+
+    private static final String[] CITY_NAMES = {
+            "北京", "上海", "广州", "深圳", "成都", "杭州",
+            "武汉", "西安", "南京", "重庆", "香港", "台北"
+    };
+    private static final double[][] CITY_COORDS = {
+            {39.9042, 116.4074}, {31.2304, 121.4737}, {23.1291, 113.2644},
+            {22.5431, 114.0579}, {30.5728, 104.0668}, {30.2741, 120.1551},
+            {30.5928, 114.3055}, {34.3416, 108.9398}, {32.0603, 118.7969},
+            {29.4316, 106.9123}, {22.3193, 114.1694}, {25.0330, 121.5654}
+    };
+
+    private int widgetsMask() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(KEY_WIDGETS_MASK, 0xF);
+    }
+
+    private void buildWidgetCard(FrameLayout home) {
+        widgetCard = new LinearLayout(this);
+        widgetCard.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable glass = new GradientDrawable();
+        glass.setColor(0x2E0A1220);
+        glass.setCornerRadius(dp(22));
+        glass.setStroke(dp(1), 0x40FFFFFF);
+        widgetCard.setBackground(glass);
+        widgetCard.setPadding(dp(20), dp(14), dp(20), dp(14));
+        weatherView = widgetLine(17, true);
+        lunarView = widgetLine(15, false);
+        networkView = widgetLine(15, false);
+        storageView = widgetLine(15, false);
+        widgetCard.addView(weatherView);
+        widgetCard.addView(lunarView);
+        widgetCard.addView(networkView);
+        widgetCard.addView(storageView);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dp(330), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.rightMargin = dp(56);
+        lp.topMargin = dp(92);
+        home.addView(widgetCard, lp);
+        updateWidgets();
+    }
+
+    private TextView widgetLine(int sizeSp, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setTextColor(bold ? Color.WHITE : 0xE6FFFFFF);
+        tv.setTextSize(sizeSp);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(3);
+        lp.bottomMargin = dp(3);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void setWidgetText(TextView tv, String text) {
+        if (tv == null) return;
+        if (text == null || text.length() == 0) {
+            tv.setVisibility(View.GONE);
+            return;
+        }
+        tv.setVisibility(View.VISIBLE);
+        if (!text.equals(tv.getText().toString())) {
+            tv.setText(text);
+        }
+    }
+
+    private void updateWidgets() {
+        if (widgetCard == null) return;
+        int mask = widgetsMask();
+        widgetCard.setVisibility(mask == 0 ? View.GONE : View.VISIBLE);
+        if (mask == 0) return;
+        setWidgetText(weatherView, (mask & 1) != 0 ? weatherSummary() : null);
+        setWidgetText(lunarView, (mask & 2) != 0 ? lunarSummary() : null);
+        setWidgetText(networkView, (mask & 4) != 0 ? networkSummary() : null);
+        setWidgetText(storageView, (mask & 8) != 0 ? storageSummary() : null);
+    }
+
+    private void showWidgetSettings() {
+        final String[] labels = {"天气（Open-Meteo）", "农历日期", "网络状态", "存储空间"};
+        final boolean[] checked = new boolean[4];
+        int mask = widgetsMask();
+        for (int i = 0; i < 4; i++) checked[i] = (mask & (1 << i)) != 0;
+        new AlertDialog.Builder(this)
+                .setTitle("小组件开关")
+                .setMultiChoiceItems(labels, checked,
+                        new DialogInterface.OnMultiChoiceClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which,
+                                                boolean isChecked) {
+                                checked[which] = isChecked;
+                                int next = 0;
+                                for (int i = 0; i < 4; i++) {
+                                    if (checked[i]) next |= (1 << i);
+                                }
+                                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                        .putInt(KEY_WIDGETS_MASK, next).apply();
+                                updateWidgets();
+                                if ((next & 1) != 0) maybeFetchWeather();
+                            }
+                        })
+                .setPositiveButton("完成", null)
+                .show();
+    }
+
+    // ---- 天气（Open-Meteo，免费无 key，缓存 30 分钟，失败显示上次）
+
+    private String weatherCityName() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int idx = prefs.getInt(KEY_WEATHER_CITY, 0);
+        if (idx < 0 || idx >= CITY_NAMES.length) {
+            String custom = prefs.getString(KEY_WEATHER_CUSTOM, "");
+            return custom != null && custom.length() > 0
+                    ? "自定义（" + custom + "）" : CITY_NAMES[0];
+        }
+        return CITY_NAMES[idx];
+    }
+
+    private double[] weatherCoords() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int idx = prefs.getInt(KEY_WEATHER_CITY, 0);
+        if (idx >= 0 && idx < CITY_COORDS.length) return CITY_COORDS[idx];
+        String custom = prefs.getString(KEY_WEATHER_CUSTOM, "");
+        if (custom != null) {
+            String[] f = custom.split(",");
+            if (f.length == 2) {
+                try {
+                    return new double[]{
+                            Double.parseDouble(f[0].trim()),
+                            Double.parseDouble(f[1].trim())};
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return CITY_COORDS[0];
+    }
+
+    private String weatherCityKey() {
+        double[] c = weatherCoords();
+        return c[0] + "," + c[1];
+    }
+
+    private String weatherSummary() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String summary = prefs.getString(KEY_WEATHER_SUMMARY, "");
+        String key = prefs.getString(KEY_WEATHER_CITY_KEY, "");
+        if (summary != null && summary.length() > 0
+                && weatherCityKey().equals(key)) {
+            return summary;
+        }
+        if (weatherFetchFailed && !weatherFetching) return null; // 失败且无缓存则不显示
+        return weatherCityName() + " · 天气加载中…";
+    }
+
+    private void maybeFetchWeather() {
+        if ((widgetsMask() & 1) == 0) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long time = prefs.getLong(KEY_WEATHER_TIME, 0);
+        String key = prefs.getString(KEY_WEATHER_CITY_KEY, "");
+        if (weatherFetching) return;
+        if (weatherCityKey().equals(key)
+                && System.currentTimeMillis() - time < WEATHER_CACHE_MS) {
+            return;
+        }
+        weatherFetching = true;
+        final double[] coords = weatherCoords();
+        final String cityKey = weatherCityKey();
+        final String cityName = weatherCityName();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String summary = fetchWeather(coords, cityName);
+                weatherFetching = false;
+                if (summary == null) {
+                    weatherFetchFailed = true; // 失败保留上次缓存，无缓存则隐藏该行
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateWidgets();
+                        }
+                    });
+                    return;
+                }
+                weatherFetchFailed = false;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_WEATHER_SUMMARY, summary)
+                        .putString(KEY_WEATHER_CITY_KEY, cityKey)
+                        .putLong(KEY_WEATHER_TIME, System.currentTimeMillis())
+                        .apply();
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateWidgets();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private String fetchWeather(double[] coords, String cityName) {
+        HttpURLConnection conn = null;
+        try {
+            String url = "https://api.open-meteo.com/v1/forecast?latitude="
+                    + coords[0] + "&longitude=" + coords[1]
+                    + "&current=temperature_2m,weather_code"
+                    + "&daily=temperature_2m_max,temperature_2m_min"
+                    + "&timezone=auto&forecast_days=1";
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) sb.append(line);
+            reader.close();
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject current = root.getJSONObject("current");
+            double temp = current.getDouble("temperature_2m");
+            int code = current.getInt("weather_code");
+            JSONObject daily = root.getJSONObject("daily");
+            double hi = daily.getJSONArray("temperature_2m_max").getDouble(0);
+            double lo = daily.getJSONArray("temperature_2m_min").getDouble(0);
+            return cityName + " " + Math.round(temp) + "° "
+                    + weatherCodeText(code)
+                    + " · " + Math.round(lo) + "°~" + Math.round(hi) + "°";
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String weatherCodeText(int code) {
+        switch (code) {
+            case 0: return "晴";
+            case 1: return "晴间多云";
+            case 2: return "多云";
+            case 3: return "阴";
+            case 45:
+            case 48: return "雾";
+            case 51:
+            case 53:
+            case 55: return "毛毛雨";
+            case 56:
+            case 57: return "冻毛毛雨";
+            case 61: return "小雨";
+            case 63: return "中雨";
+            case 65: return "大雨";
+            case 66:
+            case 67: return "冻雨";
+            case 71: return "小雪";
+            case 73: return "中雪";
+            case 75: return "大雪";
+            case 77: return "雪粒";
+            case 80: return "阵雨";
+            case 81: return "强阵雨";
+            case 82: return "暴雨";
+            case 85:
+            case 86: return "阵雪";
+            case 95: return "雷阵雨";
+            case 96:
+            case 99: return "雷阵雨伴冰雹";
+            default: return "";
+        }
+    }
+
+    private void showWeatherCitySettings() {
+        String[] labels = new String[CITY_NAMES.length + 1];
+        System.arraycopy(CITY_NAMES, 0, labels, 0, CITY_NAMES.length);
+        labels[labels.length - 1] = "自定义经纬度…";
+        int current = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(KEY_WEATHER_CITY, 0);
+        int checked = current >= 0 && current < CITY_NAMES.length
+                ? current : labels.length - 1;
+        new AlertDialog.Builder(this)
+                .setTitle("天气城市")
+                .setSingleChoiceItems(labels, checked,
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                dialog.dismiss();
+                                if (which == CITY_NAMES.length) {
+                                    showCustomCoords();
+                                    return;
+                                }
+                                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                        .putInt(KEY_WEATHER_CITY, which)
+                                        .putLong(KEY_WEATHER_TIME, 0)
+                                        .apply();
+                                updateWidgets();
+                                maybeFetchWeather();
+                            }
+                        })
+                .show();
+    }
+
+    private void showCustomCoords() {
+        final EditText input = new EditText(this);
+        input.setHint("纬度,经度，如 31.23,121.47");
+        input.setSingleLine(true);
+        String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_WEATHER_CUSTOM, "");
+        if (saved != null && saved.length() > 0) input.setText(saved);
+        new AlertDialog.Builder(this)
+                .setTitle("自定义经纬度")
+                .setView(input)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String text = input.getText().toString().trim()
+                                .replace("，", ",");
+                        String[] f = text.split(",");
+                        boolean ok = false;
+                        if (f.length == 2) {
+                            try {
+                                double lat = Double.parseDouble(f[0].trim());
+                                double lon = Double.parseDouble(f[1].trim());
+                                ok = lat >= -90 && lat <= 90
+                                        && lon >= -180 && lon <= 180;
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (!ok) {
+                            Toast.makeText(MainActivity.this,
+                                    "格式不对，应为 纬度,经度", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .putInt(KEY_WEATHER_CITY, -1)
+                                .putString(KEY_WEATHER_CUSTOM, text)
+                                .putLong(KEY_WEATHER_TIME, 0)
+                                .apply();
+                        updateWidgets();
+                        maybeFetchWeather();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---- 农历（系统 ICU ChineseCalendar，API 24+；旧系统静默不显示）
+
+    private String lunarSummary() {
+        if (Build.VERSION.SDK_INT < 24) return null;
+        String today = new SimpleDateFormat("yyyyMMdd", Locale.CHINA)
+                .format(new Date());
+        if (today.equals(lunarCacheDay)) return lunarCacheText;
+        try {
+            Class<?> cc = Class.forName("android.icu.util.ChineseCalendar");
+            Object cal = cc.newInstance();
+            java.lang.reflect.Method get = cc.getMethod("get", int.class);
+            int cyclicYear = (Integer) get.invoke(cal, java.util.Calendar.YEAR);
+            int month = (Integer) get.invoke(cal, java.util.Calendar.MONTH);
+            int day = (Integer) get.invoke(cal, java.util.Calendar.DAY_OF_MONTH);
+            int leapField = cc.getField("IS_LEAP_MONTH").getInt(null);
+            boolean leap = (Integer) get.invoke(cal, leapField) != 0;
+            String[] stems = {"甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"};
+            String[] branches = {"子", "丑", "寅", "卯", "辰", "巳",
+                    "午", "未", "申", "酉", "戌", "亥"};
+            String[] zodiac = {"鼠", "牛", "虎", "兔", "龙", "蛇",
+                    "马", "羊", "猴", "鸡", "狗", "猪"};
+            String[] months = {"正月", "二月", "三月", "四月", "五月", "六月",
+                    "七月", "八月", "九月", "十月", "冬月", "腊月"};
+            String[] days = {"初一", "初二", "初三", "初四", "初五", "初六", "初七",
+                    "初八", "初九", "初十", "十一", "十二", "十三", "十四", "十五",
+                    "十六", "十七", "十八", "十九", "二十", "廿一", "廿二", "廿三",
+                    "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"};
+            int idx = ((cyclicYear - 1) % 60 + 60) % 60;
+            if (month < 0 || month > 11 || day < 1 || day > 30) return null;
+            lunarCacheDay = today;
+            lunarCacheText = "农历" + (leap ? "闰" : "") + months[month]
+                    + days[day - 1]
+                    + " · " + stems[idx % 10] + branches[idx % 12]
+                    + zodiac[idx % 12] + "年";
+            return lunarCacheText;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ---- 网络状态 / 存储空间
+
+    private String networkSummary() {
+        String type = "未连接";
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= 23) {
+                android.net.Network network = cm.getActiveNetwork();
+                NetworkCapabilities caps = network != null
+                        ? cm.getNetworkCapabilities(network) : null;
+                if (caps != null) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        type = "Wi-Fi";
+                    } else if (caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                        type = "以太网";
+                    } else if (caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        type = "移动网络";
+                    } else {
+                        type = "已连接";
+                    }
+                }
+            } else if (cm != null) {
+                NetworkInfo ni = cm.getActiveNetworkInfo();
+                if (ni != null && ni.isConnected()) {
+                    type = ni.getType() == ConnectivityManager.TYPE_WIFI
+                            ? "Wi-Fi" : "已连接";
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String ip = localIpv4();
+        return "网络 " + type + (ip != null ? " · " + ip : "");
+    }
+
+    private String localIpv4() {
+        String fallback = null;
+        try {
+            Enumeration<NetworkInterface> ifaces =
+                    NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface iface = ifaces.nextElement();
+                if (!iface.isUp() || iface.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String name = iface.getName();
+                        if (name != null && (name.startsWith("wlan")
+                                || name.startsWith("eth"))) {
+                            return addr.getHostAddress();
+                        }
+                        if (fallback == null) fallback = addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
+    private String storageSummary() {
+        try {
+            StatFs fs = new StatFs(Environment.getDataDirectory().getPath());
+            long total = fs.getTotalBytes();
+            long free = fs.getAvailableBytes();
+            return String.format(Locale.CHINA, "存储 可用 %.1f GB / 共 %.1f GB",
+                    free / 1073741824.0, total / 1073741824.0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------ 隐私清理
+
+    private void showPrivacyCleaner() {
+        Toast.makeText(this, "正在扫描广告 / 推送 / 推荐 / 统计类系统应用…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Privacy.Candidate> candidates = Privacy.scan(MainActivity.this);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        showPrivacyCandidates(candidates);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showPrivacyCandidates(final List<Privacy.Candidate> candidates) {
+        if (candidates.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("隐私清理")
+                    .setMessage("没扫描到广告 / 推送 / 推荐 / 统计类系统应用。\n\n"
+                            + "说明：只列已知清单与包名关键词命中的系统应用；"
+                            + "桌面本体、信号源、遥控器服务、设置、应用商店永不列出。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        String[] labels = new String[candidates.size()];
+        final boolean[] checked = new boolean[candidates.size()];
+        for (int i = 0; i < candidates.size(); i++) {
+            Privacy.Candidate c = candidates.get(i);
+            labels[i] = c.label + (c.enabled ? "" : "（已禁用）")
+                    + "\n" + c.pkg + "\n" + c.reason;
+            checked[i] = false; // 默认不勾选，用户逐个确认
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("隐私清理（勾选后确认，不会自动禁用）")
+                .setMultiChoiceItems(labels, checked,
+                        new DialogInterface.OnMultiChoiceClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which,
+                                                boolean isChecked) {
+                                checked[which] = isChecked;
+                            }
+                        })
+                .setPositiveButton("尝试禁用所选",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                List<Privacy.Candidate> selected =
+                                        selectedCandidates(candidates, checked);
+                                if (selected.isEmpty()) {
+                                    Toast.makeText(MainActivity.this,
+                                            "先勾选要禁用的应用", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                confirmDisable(selected);
+                            }
+                        })
+                .setNeutralButton("生成 ADB 命令",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                List<Privacy.Candidate> selected =
+                                        selectedCandidates(candidates, checked);
+                                if (selected.isEmpty()) {
+                                    Toast.makeText(MainActivity.this,
+                                            "先勾选应用再生成命令", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                showAdbCommands(selected, null);
+                            }
+                        })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private List<Privacy.Candidate> selectedCandidates(
+            List<Privacy.Candidate> candidates, boolean[] checked) {
+        List<Privacy.Candidate> selected = new ArrayList<Privacy.Candidate>();
+        for (int i = 0; i < candidates.size(); i++) {
+            if (checked[i]) selected.add(candidates.get(i));
+        }
+        return selected;
+    }
+
+    private void confirmDisable(final List<Privacy.Candidate> selected) {
+        StringBuilder sb = new StringBuilder();
+        for (Privacy.Candidate c : selected) {
+            sb.append("· ").append(c.label).append("（").append(c.pkg).append("）\n");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("确认禁用 " + selected.size() + " 个应用？")
+                .setMessage(sb.toString()
+                        + "\n禁用可逆（恢复命令会一并给出）。普通应用权限大概率"
+                        + "会被系统拒绝，失败时会生成 ADB 命令供电脑执行。")
+                .setPositiveButton("确认尝试禁用",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                tryDisable(selected);
+                            }
+                        })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 尝试以本应用权限执行 pm disable-user；大概率被拒，失败生成 ADB 命令。 */
+    private void tryDisable(final List<Privacy.Candidate> selected) {
+        Toast.makeText(this, "正在尝试禁用…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Privacy.Candidate> failed =
+                        new ArrayList<Privacy.Candidate>();
+                int ok = 0;
+                for (Privacy.Candidate c : selected) {
+                    if (execPmDisable(c.pkg)) {
+                        ok++;
+                    } else {
+                        failed.add(c);
+                    }
+                }
+                final int okCount = ok;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        String note = okCount > 0
+                                ? "已直接禁用 " + okCount + " 个。"
+                                : "本应用权限不足，未能直接禁用（属正常情况）。";
+                        if (!failed.isEmpty()) {
+                            note += "\n以下 " + failed.size()
+                                    + " 个请用电脑 ADB 执行禁用命令：";
+                            showAdbCommands(failed, note);
+                        } else {
+                            showAdbCommands(selected, note
+                                    + "\n如需恢复，用下面的恢复命令：");
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private boolean execPmDisable(String pkg) {
+        Process process = null;
+        try {
+            process = new ProcessBuilder(
+                    "pm", "disable-user", "--user", "0", pkg)
+                    .redirectErrorStream(true).start();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), "UTF-8"));
+            StringBuilder out = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) out.append(line);
+            reader.close();
+            int code = process.waitFor();
+            return code == 0 && out.toString().contains("disabled");
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (process != null) process.destroy();
+        }
+    }
+
+    private void showAdbCommands(List<Privacy.Candidate> list, String note) {
+        final StringBuilder disable = new StringBuilder();
+        final StringBuilder enable = new StringBuilder();
+        for (Privacy.Candidate c : list) {
+            disable.append("adb shell pm disable-user --user 0 ")
+                    .append(c.pkg).append('\n');
+            enable.append("adb shell pm enable ").append(c.pkg).append('\n');
+        }
+        TextView text = new TextView(this);
+        text.setText((note != null ? note + "\n\n" : "")
+                + "禁用命令（电脑与电视同网络，adb connect 电视IP:5555 后执行）：\n"
+                + disable
+                + "\n恢复命令（想还原时执行）：\n" + enable);
+        text.setTextSize(13);
+        text.setTextIsSelectable(true);
+        text.setPadding(dp(24), dp(16), dp(24), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        new AlertDialog.Builder(this)
+                .setTitle("ADB 命令")
+                .setView(scroll)
+                .setPositiveButton("复制禁用命令",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                copyToClipboard("禁用命令", disable.toString().trim());
+                            }
+                        })
+                .setNeutralButton("复制恢复命令",
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                copyToClipboard("恢复命令", enable.toString().trim());
+                            }
+                        })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void copyToClipboard(String label, String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText(label, text));
+                Toast.makeText(this, label + "已复制", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "复制失败，请长按文本手动复制",
+                    Toast.LENGTH_SHORT).show();
         }
     }
 

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.linshao.tvhome"
-    android:versionCode="5"
-    android:versionName="1.3">
+    android:versionCode="6"
+    android:versionName="1.4">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -19,6 +19,8 @@
     <!-- 航拍屏保视频流 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 隐私清理扫描系统应用候选（广告/推送/推荐/统计）；侧载电视应用，无应用商店审核问题 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <!-- 查询其他应用（Android 11+ 包可见性） -->
     <queries>
@@ -72,6 +74,16 @@
             <meta-data
                 android:name="android.service.dream"
                 android:resource="@xml/dream" />
+        </service>
+        <!-- 通知使用权占位：授权后才能读正在播放的媒体标题（继续观看）；不读通知内容 -->
+        <service
+            android:name=".MediaListenerService"
+            android:exported="true"
+            android:label="电视桌面（正在播放标题）"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>
