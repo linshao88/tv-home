@@ -182,6 +182,38 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    /**
+     * 桌面 Studio 保存后通知桌面实时刷新：壁纸、动态壁纸、屏保
+     * 计时、小组件/天气、档案与 Dock 全部按最新持久化配置重载。
+     * 桌面实例不存在时静默——配置已落盘，下次启动自然生效。
+     */
+    static void notifyStudioChanged() {
+        final MainActivity activity = instance();
+        if (activity == null) return;
+        activity.handler.post(new Runnable() {
+            @Override
+            public void run() {
+                activity.applyWallpaper();
+                if (activity.dynamicEnabled()) {
+                    activity.scheduleDynamicWallpaper();
+                } else {
+                    activity.stopDynamicWallpaper();
+                    activity.handler.removeCallbacks(
+                            activity.dynamicRunnable);
+                }
+                activity.resetIdleTimer();
+                activity.updateWidgets();
+                activity.maybeFetchWeather();
+                activity.updateProfileChip();
+                if (!activity.apps.isEmpty()) {
+                    activity.renderApps();
+                } else {
+                    activity.appsDirty = true;
+                }
+            }
+        });
+    }
+
     /** 记录最近打开的对话框，手机遥控按键才能发到对话框里。 */
     static class TrackedBuilder extends AlertDialog.Builder {
         TrackedBuilder(Context context) {
@@ -218,24 +250,24 @@ public class MainActivity extends Activity {
     private int dynamicIndex = 0;
     private ScreensaverView screensaverView;
     private boolean screensaverShowing = false;
-    private static final String PREFS = "tvhome";
-    private static final String KEY_IDLE_MINUTES = "idle_minutes";
-    private static final String KEY_WALLPAPER = "wallpaper_id";
-    private static final String KEY_BING_DATE = "bing_date";
-    private static final String KEY_DYNAMIC = "dynamic_wallpaper";
-    private static final String KEY_DOCK_PINS = "dock_pins";
-    private static final String KEY_RECENT = "recent_apps";
-    private static final String KEY_PROFILES = "profiles";
-    private static final String KEY_CURRENT_PROFILE = "current_profile";
-    private static final String KEY_WIDGETS_MASK = "widgets_mask";
-    private static final String KEY_WEATHER_CITY = "weather_city";
-    private static final String KEY_WEATHER_CUSTOM = "weather_custom";
-    private static final String KEY_WEATHER_SUMMARY = "weather_summary";
-    private static final String KEY_WEATHER_TIME = "weather_time";
-    private static final String KEY_WEATHER_CITY_KEY = "weather_city_key";
+    static final String PREFS = "tvhome";
+    static final String KEY_IDLE_MINUTES = "idle_minutes";
+    static final String KEY_WALLPAPER = "wallpaper_id";
+    static final String KEY_BING_DATE = "bing_date";
+    static final String KEY_DYNAMIC = "dynamic_wallpaper";
+    static final String KEY_DOCK_PINS = "dock_pins";
+    static final String KEY_RECENT = "recent_apps";
+    static final String KEY_PROFILES = "profiles";
+    static final String KEY_CURRENT_PROFILE = "current_profile";
+    static final String KEY_WIDGETS_MASK = "widgets_mask";
+    static final String KEY_WEATHER_CITY = "weather_city";
+    static final String KEY_WEATHER_CUSTOM = "weather_custom";
+    static final String KEY_WEATHER_SUMMARY = "weather_summary";
+    static final String KEY_WEATHER_TIME = "weather_time";
+    static final String KEY_WEATHER_CITY_KEY = "weather_city_key";
     private static final long WEATHER_CACHE_MS = 30L * 60L * 1000L;
     private static final long DYNAMIC_DELAY_MS = 10000L;
-    private static final int DEFAULT_IDLE_MINUTES = 3;
+    static final int DEFAULT_IDLE_MINUTES = 3;
 
     private final Runnable dynamicRunnable = new Runnable() {
         @Override
@@ -521,6 +553,10 @@ public class MainActivity extends Activity {
                         ? (RemoteService.remoteUrl(this) != null
                                 ? RemoteService.remoteUrl(this) : "开（无局域网 IP）")
                         : "关"),
+                "桌面 Studio（手机/电脑编辑）：" + (RemoteService.isEnabled(this)
+                        ? (RemoteService.studioUrl(this) != null
+                                ? RemoteService.studioUrl(this) : "开（无局域网 IP）")
+                        : "需先开启手机遥控服务"),
                 "正在播放标题：" + (hasNotificationAccess() ? "已授权" : "未授权（点此去授权）"),
                 "最近使用：清除记录",
                 "隐私清理（广告 / 推送 / 推荐 / 统计）"
@@ -558,8 +594,10 @@ public class MainActivity extends Activity {
                         } else if (which == 7) {
                             showRemoteSettings();
                         } else if (which == 8) {
-                            showNowPlayingSettings();
+                            showStudioSettings();
                         } else if (which == 9) {
+                            showNowPlayingSettings();
+                        } else if (which == 10) {
                             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                     .remove(KEY_RECENT).apply();
                             renderApps();
@@ -622,6 +660,14 @@ public class MainActivity extends Activity {
                             + "（手机首次打开时输入）"
                     : "配对已关闭：同一局域网任何设备都能遥控（不建议）");
             box.addView(pairView);
+
+            TextView studioView = new TextView(this);
+            studioView.setTextSize(15);
+            studioView.setPadding(0, dp(10), 0, 0);
+            studioView.setText("桌面 Studio（可视化编辑 Dock/壁纸/小组件/档案）："
+                    + RemoteService.studioUrl(this)
+                    + "，同一配对码，详见设置 →「桌面 Studio」。");
+            box.addView(studioView);
         } else if (enabled) {
             TextView warn = new TextView(this);
             warn.setTextSize(16);
@@ -707,6 +753,102 @@ public class MainActivity extends Activity {
         scroll.addView(box);
         dialogHolder[0] = new TrackedBuilder(this)
                 .setTitle("手机遥控")
+                .setView(scroll)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /**
+     * 桌面 Studio 入口说明：与手机遥控同一个局域网 HTTP 服务、
+     * 同一配对码，浏览器打开 /studio 即可视化编辑桌面
+     * （Dock 拖拽排序/固定、壁纸、小组件、天气城市、档案、
+     * 屏保与动态壁纸），保存即生效、电视实时刷新。
+     */
+    private void showStudioSettings() {
+        boolean enabled = RemoteService.isEnabled(this);
+        boolean pairEnabled = RemoteService.isPairEnabled(this);
+        String url = RemoteService.studioUrl(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(28), dp(18), dp(28), dp(10));
+
+        TextView intro = new TextView(this);
+        intro.setTextSize(16);
+        intro.setText("在手机或电脑浏览器打开下面的地址，就能可视化编辑"
+                + "电视桌面：Dock 拖拽排序与固定、壁纸、小组件与天气城市、"
+                + "档案切换改名、屏保时长与动态壁纸。保存即生效，"
+                + "电视桌面实时刷新，不用拿遥控器逐项改。");
+        box.addView(intro);
+
+        if (enabled && url != null) {
+            TextView urlView = new TextView(this);
+            urlView.setTextSize(24);
+            urlView.setTypeface(Typeface.DEFAULT_BOLD);
+            urlView.setText(url);
+            urlView.setPadding(0, dp(14), 0, dp(4));
+            box.addView(urlView);
+
+            Bitmap qr = qrBitmap(url, dp(190));
+            if (qr != null) {
+                ImageView qrView = new ImageView(this);
+                qrView.setImageBitmap(qr);
+                qrView.setBackgroundColor(Color.WHITE);
+                qrView.setPadding(dp(10), dp(10), dp(10), dp(10));
+                LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                        dp(210), dp(210));
+                qrLp.topMargin = dp(6);
+                box.addView(qrView, qrLp);
+            }
+
+            TextView pairView = new TextView(this);
+            pairView.setTextSize(16);
+            pairView.setPadding(0, dp(12), 0, 0);
+            pairView.setText(pairEnabled
+                    ? "与手机遥控同一配对码：" + RemoteService.pairCode(this)
+                            + "（已配对过的手机免输，直接打开）"
+                    : "配对已关闭：同一局域网任何设备都能编辑桌面（不建议）");
+            box.addView(pairView);
+        } else if (enabled) {
+            TextView warn = new TextView(this);
+            warn.setTextSize(16);
+            warn.setPadding(0, dp(12), 0, 0);
+            warn.setText("未检测到局域网 IP，请先把电视连上 Wi-Fi / 网线，"
+                    + "再回来打开本页。");
+            box.addView(warn);
+        } else {
+            TextView warn = new TextView(this);
+            warn.setTextSize(16);
+            warn.setPadding(0, dp(12), 0, 0);
+            warn.setText("Studio 与手机遥控共用同一个局域网服务，"
+                    + "当前服务已关闭。点下面按钮开启后即可使用。");
+            box.addView(warn);
+            final AlertDialog[] dialogHolder = new AlertDialog[1];
+            box.addView(remoteSettingButton("开启遥控服务（同时开启 Studio）",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            RemoteService.setEnabled(MainActivity.this, true);
+                            if (dialogHolder[0] != null) {
+                                dialogHolder[0].dismiss();
+                            }
+                            showStudioSettings();
+                        }
+                    }));
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(box);
+            dialogHolder[0] = new TrackedBuilder(this)
+                    .setTitle("桌面 Studio")
+                    .setView(scroll)
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new TrackedBuilder(this)
+                .setTitle("桌面 Studio")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
                 .show();
@@ -1940,7 +2082,7 @@ public class MainActivity extends Activity {
         int color;
     }
 
-    private static final int[] PROFILE_COLORS = {
+    static final int[] PROFILE_COLORS = {
             0xFF0A84FF, 0xFFFF9F0A, 0xFF30D158, 0xFFBF5AF2,
             0xFFFF375F, 0xFF64D2FF, 0xFFFFD60A, 0xFF5E5CE6
     };
@@ -2486,7 +2628,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ 小组件
 
-    private static final String[] CITY_NAMES = {
+    static final String[] CITY_NAMES = {
             "北京", "上海", "广州", "深圳", "成都", "杭州",
             "武汉", "西安", "南京", "重庆", "香港", "台北"
     };

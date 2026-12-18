@@ -47,8 +47,11 @@ import java.util.concurrent.Semaphore;
  *   （HttpOnly + SameSite=Strict），之后免输；刷新配对码同时轮换
  *   令牌，旧手机立即失效；配对可在设置里关闭（不建议）；
  * - 配对错误限速：同一 IP 连续错 5 次锁定 60 秒；
- * - 接口只暴露遥控按键、音量、应用启动列表、传字，不暴露文件、
- *   账号或任何敏感信息；请求体/请求头大小有上限，并发有上限。
+ * - 接口只暴露遥控按键、音量、应用启动列表、传字，以及阶段三
+ *   桌面 Studio（/studio，可视化编辑 Dock/壁纸/小组件/档案/
+ *   屏保，写操作参数白名单校验，见 Studio.java），不暴露文件、
+ *   账号或任何敏感信息；请求体/请求头大小有上限，并发有上限；
+ *   Studio 写接口额外校验 Origin 与 Host 一致，防跨站请求伪造。
  *
  * 按键注入分三级：桌面在前台直接分发 KeyEvent 给桌面（含其对话框）；
  * 其他应用前台优先走可选的无障碍服务（RemoteKeysService）；
@@ -167,6 +170,12 @@ public class RemoteService extends Service {
     static String remoteUrl(Context context) {
         String ip = MainActivity.localIpv4();
         return ip != null ? "http://" + ip + ":" + PORT : null;
+    }
+
+    /** 桌面 Studio 地址（与遥控同一服务、同一配对码）。 */
+    static String studioUrl(Context context) {
+        String url = remoteUrl(context);
+        return url != null ? url + "/studio" : null;
     }
 
     // ------------------------------------------------------------ 生命周期
@@ -426,6 +435,7 @@ public class RemoteService extends Service {
             case 303: return "See Other";
             case 400: return "Bad Request";
             case 401: return "Unauthorized";
+            case 403: return "Forbidden";
             case 404: return "Not Found";
             case 413: return "Payload Too Large";
             case 429: return "Too Many Requests";
@@ -444,9 +454,10 @@ public class RemoteService extends Service {
             return;
         }
         if (!isAuthorized(headers)) {
-            if ("/".equals(path)) {
+            if ("/".equals(path) || "/studio".equals(path)) {
+                // 未配对跳配对页，配对成功后回跳原目标（遥控或 Studio）
                 respond(out, 200, "text/html; charset=utf-8",
-                        pairPage(null), null);
+                        pairPage(null, path), null);
             } else {
                 respond(out, 401, "application/json; charset=utf-8",
                         jsonResult(false, "未配对，请刷新页面输入配对码"), null);
@@ -455,6 +466,21 @@ public class RemoteService extends Service {
         }
         if ("/".equals(path) && "GET".equals(method)) {
             respond(out, 200, "text/html; charset=utf-8", remotePage(), null);
+        } else if ("/studio".equals(path) && "GET".equals(method)) {
+            respond(out, 200, "text/html; charset=utf-8",
+                    Studio.page(), null);
+        } else if ("/api/studio/state".equals(path)
+                && "GET".equals(method)) {
+            respond(out, 200, "application/json; charset=utf-8",
+                    Studio.stateJson(this), null);
+        } else if ("/api/studio".equals(path) && "POST".equals(method)) {
+            if (!sameOrigin(headers)) {
+                respond(out, 403, "application/json; charset=utf-8",
+                        jsonResult(false, "来源校验失败"), null);
+                return;
+            }
+            respond(out, 200, "application/json; charset=utf-8",
+                    Studio.handleAction(this, params), null);
         } else if ("/api/apps".equals(path)) {
             respond(out, 200, "application/json; charset=utf-8",
                     appsJson(), null);
@@ -497,10 +523,34 @@ public class RemoteService extends Service {
         return diff == 0;
     }
 
+    /**
+     * Studio 写接口的跨站防护：浏览器 POST 必带 Origin，要求其
+     * host 与 Host 头一致（配合 SameSite=Strict Cookie 双保险）。
+     * 无 Origin 的非浏览器客户端已通过配对 Cookie，不在此拦截。
+     */
+    private boolean sameOrigin(Map<String, String> headers) {
+        String origin = headers.get("origin");
+        if (origin == null || origin.length() == 0) return true;
+        String host = headers.get("host");
+        if (host == null) return false;
+        int scheme = origin.indexOf("://");
+        String originHost = scheme >= 0
+                ? origin.substring(scheme + 3) : origin;
+        int slash = originHost.indexOf('/');
+        if (slash >= 0) originHost = originHost.substring(0, slash);
+        return originHost.equalsIgnoreCase(host.trim());
+    }
+
+    /** 配对成功后的回跳目标白名单，只允许遥控页与 Studio。 */
+    private static String safeNext(String next) {
+        return "/studio".equals(next) ? "/studio" : "/";
+    }
+
     private void handlePair(OutputStream out, Map<String, String> params,
                             String clientIp) throws IOException {
+        String next = safeNext(params.get("next"));
         if (!isPairEnabled(this)) {
-            redirectHome(out, null);
+            redirect(out, next, null);
             return;
         }
         long now = System.currentTimeMillis();
@@ -509,7 +559,8 @@ public class RemoteService extends Service {
             if (state != null && state[1] > now) {
                 long seconds = (state[1] - now + 999) / 1000;
                 respond(out, 429, "text/html; charset=utf-8",
-                        pairPage("尝试太多次，请 " + seconds + " 秒后再试"), null);
+                        pairPage("尝试太多次，请 " + seconds + " 秒后再试",
+                                next), null);
                 return;
             }
         }
@@ -520,7 +571,7 @@ public class RemoteService extends Service {
             }
             String cookie = COOKIE_NAME + "=" + token(this)
                     + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000";
-            redirectHome(out, cookie);
+            redirect(out, next, cookie);
             return;
         }
         // 错误限速：计数 + 延迟响应，错满 5 次锁定 60 秒
@@ -541,13 +592,13 @@ public class RemoteService extends Service {
         } catch (InterruptedException ignored) {
         }
         respond(out, 401, "text/html; charset=utf-8",
-                pairPage("配对码不对，看电视设置里的 4 位数字"), null);
+                pairPage("配对码不对，看电视设置里的 4 位数字", next), null);
     }
 
-    private void redirectHome(OutputStream out, String cookie)
+    private void redirect(OutputStream out, String location, String cookie)
             throws IOException {
         Map<String, String> extra = new HashMap<String, String>();
-        extra.put("Location", "/");
+        extra.put("Location", location);
         if (cookie != null) extra.put("Set-Cookie", cookie);
         respond(out, 303, "text/html; charset=utf-8", "", extra);
     }
@@ -768,7 +819,7 @@ public class RemoteService extends Service {
     }
 
     /** 与桌面相同的应用集合：LEANBACK_LAUNCHER + LAUNCHER 合并去重。 */
-    private synchronized List<String[]> launchableApps() {
+    synchronized List<String[]> launchableApps() {
         long now = System.currentTimeMillis();
         if (cachedApps != null && now - cachedAppsAt < 30000) {
             return cachedApps;
@@ -810,7 +861,7 @@ public class RemoteService extends Service {
         return "{\"ok\":" + ok + ",\"msg\":" + jsonString(message) + "}";
     }
 
-    private static String jsonString(String value) {
+    static String jsonString(String value) {
         if (value == null) return "\"\"";
         StringBuilder sb = new StringBuilder("\"");
         for (int i = 0; i < value.length(); i++) {
@@ -834,22 +885,28 @@ public class RemoteService extends Service {
 
     // ------------------------------------------------------------ 手机页面
 
-    private String pairPage(String error) {
+    private String pairPage(String error, String next) {
         StringBuilder sb = new StringBuilder();
         sb.append("<!DOCTYPE html><html lang=\"zh-CN\"><head>")
                 .append("<meta charset=\"utf-8\">")
                 .append("<meta name=\"viewport\" content=\"width=device-width,")
                 .append("initial-scale=1,maximum-scale=1,user-scalable=no\">")
-                .append("<title>电视遥控配对</title><style>")
+                .append("<title>")
+                .append("/studio".equals(next) ? "桌面 Studio 配对" : "电视遥控配对")
+                .append("</title><style>")
                 .append(pageCss())
                 .append("</style></head><body><div class=\"wrap\">")
-                .append("<h1>电视遥控</h1>")
+                .append("<h1>")
+                .append("/studio".equals(next) ? "桌面 Studio" : "电视遥控")
+                .append("</h1>")
                 .append("<p class=\"sub\">输入电视设置里显示的 4 位配对码</p>");
         if (error != null) {
             sb.append("<p class=\"err\">").append(escapeHtml(error))
                     .append("</p>");
         }
         sb.append("<form method=\"post\" action=\"/pair\">")
+                .append("<input type=\"hidden\" name=\"next\" value=\"")
+                .append(next).append("\">")
                 .append("<input class=\"code\" name=\"code\" inputmode=\"numeric\"")
                 .append(" pattern=\"[0-9]*\" maxlength=\"4\" autocomplete=\"off\"")
                 .append(" placeholder=\"0000\" autofocus>")
@@ -872,6 +929,9 @@ public class RemoteService extends Service {
                 .append("</style></head><body><div class=\"wrap\">")
                 .append("<h1>电视遥控 <span id=\"dot\" class=\"dot\"></span></h1>")
                 .append("<p id=\"hint\" class=\"hint\"></p>")
+                .append("<p class=\"hint\"><a href=\"/studio\" ")
+                .append("style=\"color:#64d2ff;text-decoration:none\">")
+                .append("桌面 Studio：可视化编辑 Dock / 壁纸 / 小组件 →</a></p>")
                 // 方向键区
                 .append("<div class=\"pad\">")
                 .append("<span></span><button data-k=\"up\">▲</button><span></span>")
@@ -908,7 +968,7 @@ public class RemoteService extends Service {
         return sb.toString();
     }
 
-    private String pageCss() {
+    static String pageCss() {
         return "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}"
                 + "body{margin:0;background:#0b1026;color:#fff;"
                 + "font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif}"
