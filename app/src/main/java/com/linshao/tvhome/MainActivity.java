@@ -24,6 +24,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -72,10 +74,20 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView clockView;
     private TextView dateView;
-    private TextView focusNameView;
-    private TextView focusSubView;
-    private LinearLayout contentLayout;
-    private ScrollView scrollView;
+    private TextView gridClockView;
+    private TextView dockNameView;
+    private StatusView statusView;
+    private FrameLayout homePage;
+    private FrameLayout gridPage;
+    private LinearLayout dockLayout;
+    private LinearLayout gridContent;
+    private ScrollView gridScroll;
+    private BlurBackdropView gridBackdrop;
+    private boolean gridShowing = false;
+    private int lastDockCol = 0;
+    private final Map<View, CellInfo> cellInfo = new HashMap<View, CellInfo>();
+    private final List<View> dockCells = new ArrayList<View>();
+    private final List<View> gridCells = new ArrayList<View>();
     private List<AppEntry> apps = new ArrayList<AppEntry>();
     private boolean appsDirty = true;
     private String lastFocusedPackage;
@@ -83,6 +95,13 @@ public class MainActivity extends Activity {
     private int lastFocusCenterX = -1;
     private int lastFocusCenterY = -1;
     private boolean firstRender = true;
+
+    static class CellInfo {
+        int page; // 0=Dock 主页，1=全部应用网格
+        int row;
+        int col;
+        String pkg;
+    }
     private FrameLayout rootLayout;
     private WallpaperView wallpaperView;
     private VideoView dynamicVideo;
@@ -97,6 +116,7 @@ public class MainActivity extends Activity {
     private static final String KEY_WALLPAPER = "wallpaper_id";
     private static final String KEY_BING_DATE = "bing_date";
     private static final String KEY_DYNAMIC = "dynamic_wallpaper";
+    private static final String KEY_DOCK_PINS = "dock_pins";
     private static final long DYNAMIC_DELAY_MS = 10000L;
     private static final int DEFAULT_IDLE_MINUTES = 3;
 
@@ -184,10 +204,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 作为桌面时按返回键不退出。 */
+    /** 返回键：网格页回 Dock 主页，主页不退出。 */
     @Override
     public void onBackPressed() {
-        // no-op
+        if (gridShowing) {
+            goHome(lastDockCol);
+        }
     }
 
     @Override
@@ -214,6 +236,20 @@ public class MainActivity extends Activity {
             if (event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
                 showSettings();
                 return true;
+            }
+            if (!gridShowing && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN) {
+                CellInfo ci = focusedCellInfo();
+                if (ci != null && ci.page == 0) {
+                    goGrid(ci.col);
+                    return true;
+                }
+            }
+            if (gridShowing && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP) {
+                CellInfo ci = focusedCellInfo();
+                if (ci != null && ci.page == 1 && ci.row == 0) {
+                    goHome(Math.min(ci.col, 5));
+                    return true;
+                }
             }
         }
         return super.dispatchKeyEvent(event);
@@ -618,22 +654,186 @@ public class MainActivity extends Activity {
         setupDynamicVideo();
         applyWallpaper();
 
-        scrollView = new SmoothScrollView(this);
-        scrollView.setFillViewport(true);
-        scrollView.setVerticalScrollBarEnabled(false);
-        scrollView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int heightDp = Math.round(dm.heightPixels / dm.density);
 
-        contentLayout = new LinearLayout(this);
-        contentLayout.setOrientation(LinearLayout.VERTICAL);
-        int side = dp(56);
-        contentLayout.setPadding(side, dp(28), side, dp(40));
-        scrollView.addView(contentLayout, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scrollView, new FrameLayout.LayoutParams(
+        // ---------------- 主页：大时钟 + 底部玻璃 Dock（Aerial 式）
+        homePage = new FrameLayout(this);
+        homePage.setClipChildren(false);
+        homePage.setClipToPadding(false);
+
+        LinearLayout clockBox = new LinearLayout(this);
+        clockBox.setOrientation(LinearLayout.VERTICAL);
+        dateView = new TextView(this);
+        dateView.setTextColor(0xE6FFFFFF);
+        dateView.setTextSize(Math.max(15, heightDp * 0.037f));
+        dateView.setLetterSpacing(0.04f);
+        dateView.setShadowLayer(dp(6), 0, dp(2), 0x66000000);
+        clockView = new TextView(this);
+        clockView.setTextColor(Color.WHITE);
+        clockView.setTextSize(Math.max(64, heightDp * 0.175f));
+        clockView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        clockView.setIncludeFontPadding(false);
+        clockView.setShadowLayer(dp(10), 0, dp(3), 0x66000000);
+        clockBox.addView(dateView);
+        clockBox.addView(clockView);
+        FrameLayout.LayoutParams clockLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clockLp.gravity = Gravity.TOP | Gravity.START;
+        clockLp.leftMargin = dp(56);
+        clockLp.topMargin = dp(40);
+        homePage.addView(clockBox, clockLp);
+
+        statusView = new StatusView(this);
+        FrameLayout.LayoutParams statusLp = new FrameLayout.LayoutParams(dp(76), dp(30));
+        statusLp.gravity = Gravity.TOP | Gravity.END;
+        statusLp.rightMargin = dp(52);
+        statusLp.topMargin = dp(46);
+        homePage.addView(statusView, statusLp);
+
+        // 焦点应用名：Dock 上方居中淡入（磁贴本身无标签，保持干净）
+        dockNameView = new TextView(this);
+        dockNameView.setTextColor(Color.WHITE);
+        dockNameView.setTextSize(19);
+        dockNameView.setTypeface(Typeface.DEFAULT_BOLD);
+        dockNameView.setGravity(Gravity.CENTER);
+        dockNameView.setShadowLayer(dp(6), 0, dp(2), 0x80000000);
+        FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nameLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        nameLp.bottomMargin = dockBottomMargin() + dockHeightDp() + dp(14);
+        homePage.addView(dockNameView, nameLp);
+
+        dockLayout = new LinearLayout(this);
+        dockLayout.setOrientation(LinearLayout.HORIZONTAL);
+        dockLayout.setGravity(Gravity.CENTER);
+        dockLayout.setClipChildren(false);
+        dockLayout.setClipToPadding(false);
+        GradientDrawable glass = new GradientDrawable();
+        glass.setColor(0x330A1220);
+        glass.setCornerRadius(dp(30));
+        glass.setStroke(dp(1), 0x4DFFFFFF);
+        dockLayout.setBackground(glass);
+        dockLayout.setPadding(dp(20), dp(18), dp(20), dp(18));
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dockLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        dockLp.bottomMargin = dockBottomMargin();
+        homePage.addView(dockLayout, dockLp);
+
+        TextView hint = new TextView(this);
+        hint.setTextColor(0x80FFFFFF);
+        hint.setTextSize(12);
+        hint.setText("↓ 全部应用 · 长按 OK 菜单 · 菜单键设置");
+        hint.setShadowLayer(dp(4), 0, dp(1), 0x80000000);
+        hint.setClickable(true);
+        hint.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                goGrid(lastDockCol);
+            }
+        });
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.BOTTOM | Gravity.START;
+        hintLp.leftMargin = dp(56);
+        hintLp.bottomMargin = dp(14);
+        homePage.addView(hint, hintLp);
+
+        root.addView(homePage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ---------------- 全部应用页：壁纸虚化打底 + 5 列网格
+        gridPage = new FrameLayout(this);
+        gridPage.setVisibility(View.GONE);
+        gridBackdrop = new BlurBackdropView(this);
+        gridPage.addView(gridBackdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout gridRoot = new LinearLayout(this);
+        gridRoot.setOrientation(LinearLayout.VERTICAL);
+        gridRoot.setPadding(dp(56), dp(36), dp(56), dp(28));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView gridTitle = new TextView(this);
+        gridTitle.setTextColor(Color.WHITE);
+        gridTitle.setTextSize(28);
+        gridTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        gridTitle.setText("全部应用");
+        gridTitle.setShadowLayer(dp(6), 0, dp(2), 0x80000000);
+        gridTitle.setClickable(true);
+        gridTitle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                goHome(lastDockCol);
+            }
+        });
+        header.addView(gridTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gridClockView = new TextView(this);
+        gridClockView.setTextColor(0xE6FFFFFF);
+        gridClockView.setTextSize(22);
+        gridClockView.setTypeface(Typeface.DEFAULT_BOLD);
+        gridClockView.setGravity(Gravity.END);
+        gridClockView.setShadowLayer(dp(6), 0, dp(2), 0x80000000);
+        header.addView(gridClockView);
+        gridRoot.addView(header);
+
+        View headerSpacer = new View(this);
+        gridRoot.addView(headerSpacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(22)));
+
+        gridScroll = new SmoothScrollView(this);
+        gridScroll.setFillViewport(true);
+        gridScroll.setVerticalScrollBarEnabled(false);
+        gridScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        gridScroll.setClipChildren(false);
+        gridScroll.setClipToPadding(false);
+        gridContent = new LinearLayout(this);
+        gridContent.setOrientation(LinearLayout.VERTICAL);
+        gridContent.setClipChildren(false);
+        gridContent.setClipToPadding(false);
+        gridContent.setPadding(0, dp(10), 0, dp(30));
+        gridScroll.addView(gridContent, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        gridRoot.addView(gridScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        gridPage.addView(gridRoot, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(gridPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        updateClock();
         setContentView(root);
+    }
+
+    private int dockBottomMargin() {
+        return dp(40);
+    }
+
+    /** Dock 磁贴宽（dp）：6 个大磁贴铺满可用宽度。 */
+    private int dockTileWidthDp() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int widthDp = Math.round(dm.widthPixels / dm.density);
+        int available = widthDp - 112 - 40; // 页面边距 + Dock 内边距
+        int spacing = 18;
+        return (available - 5 * spacing) / 6;
+    }
+
+    private int dockHeightDp() {
+        return dp(dockTileWidthDp() * 9 / 16 + 36);
     }
 
     private void reloadApps() {
@@ -643,128 +843,92 @@ public class MainActivity extends Activity {
     }
 
     private void renderApps() {
-        contentLayout.removeAllViews();
-
-        // ---- 顶部区域：左侧焦点应用名，右侧时钟 ----
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.TOP);
-
-        LinearLayout titleBox = new LinearLayout(this);
-        titleBox.setOrientation(LinearLayout.VERTICAL);
-        focusNameView = new TextView(this);
-        focusNameView.setTextColor(Color.WHITE);
-        focusNameView.setTextSize(34);
-        focusNameView.setTypeface(Typeface.DEFAULT_BOLD);
-        focusNameView.setSingleLine(true);
-        focusNameView.setEllipsize(TextUtils.TruncateAt.END);
-        focusNameView.setText("电视桌面");
-        focusSubView = new TextView(this);
-        focusSubView.setTextColor(0xB3FFFFFF);
-        focusSubView.setTextSize(14);
-        focusSubView.setText("方向键移动 · OK 打开 · 长按 OK 菜单 · 菜单键设置（壁纸/屏保）");
-        titleBox.addView(focusNameView);
-        titleBox.addView(focusSubView);
-        topBar.addView(titleBox, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout clockBox = new LinearLayout(this);
-        clockBox.setOrientation(LinearLayout.VERTICAL);
-        clockBox.setGravity(Gravity.END);
-        clockView = new TextView(this);
-        clockView.setTextColor(Color.WHITE);
-        clockView.setTextSize(40);
-        clockView.setTypeface(Typeface.DEFAULT_BOLD);
-        clockView.setGravity(Gravity.END);
-        dateView = new TextView(this);
-        dateView.setTextColor(0xB3FFFFFF);
-        dateView.setTextSize(14);
-        dateView.setGravity(Gravity.END);
-        clockBox.addView(clockView);
-        clockBox.addView(dateView);
-        topBar.addView(clockBox);
-        contentLayout.addView(topBar);
+        cellInfo.clear();
+        dockCells.clear();
+        gridCells.clear();
+        dockLayout.removeAllViews();
+        gridContent.removeAllViews();
         updateClock();
-
-        addSpacer(dp(26));
 
         if (apps.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setTextColor(0xCCFFFFFF);
             empty.setTextSize(18);
             empty.setText("没有找到可启动的应用");
-            contentLayout.addView(empty);
+            dockLayout.addView(empty);
             return;
         }
 
-        // ---- 计算列数与磁贴尺寸 ----
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int widthDp = Math.round(dm.widthPixels / dm.density);
-        int available = widthDp - 112; // 左右边距
-        int spacing = 16;
-        int cols = Math.max(4, Math.min(8, available / 140));
+
+        // ---- Dock：6 个大磁贴（固定优先，其余按序补齐）
+        List<AppEntry> dockApps = dockApps();
+        int dockTileW = dockTileWidthDp();
+        int dockTileH = dockTileW * 9 / 16;
+        for (int i = 0; i < dockApps.size(); i++) {
+            View cell = makeCell(dockApps.get(i), dockTileW, dockTileH, i, 0, 0, i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(dockTileW), ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = dp(18);
+            dockLayout.addView(cell, lp);
+            dockCells.add(cell);
+        }
+
+        // ---- 全部应用网格：5 列
+        int cols = 5;
+        int spacing = 20;
+        int available = widthDp - 112;
         int tileW = (available - (cols - 1) * spacing) / cols;
         int tileH = tileW * 9 / 16;
-
-        // ---- Dock：玻璃底板一排常用应用 ----
-        int dockCount = Math.min(cols, apps.size());
-        LinearLayout dock = new LinearLayout(this);
-        dock.setOrientation(LinearLayout.HORIZONTAL);
-        dock.setGravity(Gravity.CENTER);
-        GradientDrawable glass = new GradientDrawable();
-        glass.setColor(0x2EFFFFFF);
-        glass.setCornerRadius(dp(26));
-        glass.setStroke(dp(1), 0x40FFFFFF);
-        dock.setBackground(glass);
-        dock.setPadding(dp(18), dp(16), dp(18), dp(10));
-        for (int i = 0; i < dockCount; i++) {
-            View cell = makeCell(apps.get(i), tileW, tileH, i);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    dp(tileW), ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.leftMargin = dp(spacing);
-            dock.addView(cell, lp);
-        }
-        contentLayout.addView(dock);
-
-        addSpacer(dp(30));
-
-        TextView allLabel = new TextView(this);
-        allLabel.setTextColor(0xE6FFFFFF);
-        allLabel.setTextSize(19);
-        allLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        allLabel.setText("全部应用");
-        contentLayout.addView(allLabel);
-        addSpacer(dp(14));
-
-        // ---- 全部应用网格 ----
         for (int start = 0; start < apps.size(); start += cols) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
             int end = Math.min(start + cols, apps.size());
             for (int i = start; i < end; i++) {
-                View cell = makeCell(apps.get(i), tileW, tileH, i);
+                int col = i - start;
+                View cell = makeCell(apps.get(i), tileW, tileH, i, 1, start / cols, col);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         dp(tileW), ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (i > start) lp.leftMargin = dp(spacing);
+                if (col > 0) lp.leftMargin = dp(spacing);
                 row.addView(cell, lp);
+                gridCells.add(cell);
             }
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = dp(20);
-            contentLayout.addView(row, rowLp);
+            rowLp.bottomMargin = dp(16);
+            gridContent.addView(row, rowLp);
         }
 
-        // 初始焦点：优先恢复上次焦点，否则 Dock 第一个
+        // 焦点恢复：当前页里找上次焦点应用，否则该页第一个
+        List<View> pageCells = gridShowing ? gridCells : dockCells;
         View target = null;
         if (lastFocusedPackage != null) {
-            target = contentLayout.findViewWithTag(lastFocusedPackage);
+            for (View c : pageCells) {
+                CellInfo ci = cellInfo.get(c);
+                if (ci != null && lastFocusedPackage.equals(ci.pkg)) {
+                    target = c;
+                    break;
+                }
+            }
         }
-        if (target == null && dock.getChildCount() > 0) {
-            target = dock.getChildAt(0);
+        if (target == null && !pageCells.isEmpty()) {
+            target = pageCells.get(0);
         }
+        boolean wasFirst = firstRender;
         firstRender = false;
-        if (target != null) {
+        if (target != null && hasWindowFocus()) {
+            final View t = target;
+            t.post(new Runnable() {
+                @Override
+                public void run() {
+                    t.requestFocus();
+                }
+            });
+        } else if (wasFirst && target != null) {
             final View t = target;
             t.post(new Runnable() {
                 @Override
@@ -775,13 +939,236 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void addSpacer(int h) {
-        View v = new View(this);
-        contentLayout.addView(v, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, h));
+    // ------------------------------------------------------------ Dock 固定
+
+    private List<String> dockPins() {
+        String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_DOCK_PINS, "");
+        List<String> pins = new ArrayList<String>();
+        if (saved != null && saved.length() > 0) {
+            for (String p : saved.split(",")) {
+                if (p.length() > 0) pins.add(p);
+            }
+        }
+        return pins;
     }
 
-    private View makeCell(final AppEntry app, int tileWDp, int tileHDp, int index) {
+    private boolean isPinned(String pkg) {
+        return dockPins().contains(pkg);
+    }
+
+    /** Dock 应用：已固定在前（保持固定顺序），其余应用按序补齐到 6 个。 */
+    private List<AppEntry> dockApps() {
+        Map<String, AppEntry> byPkg = new HashMap<String, AppEntry>();
+        for (AppEntry a : apps) byPkg.put(a.packageName, a);
+        List<AppEntry> result = new ArrayList<AppEntry>();
+        for (String pin : dockPins()) {
+            AppEntry a = byPkg.get(pin);
+            if (a != null && !result.contains(a) && result.size() < 6) {
+                result.add(a);
+            }
+        }
+        for (AppEntry a : apps) {
+            if (result.size() >= 6) break;
+            if (!result.contains(a)) result.add(a);
+        }
+        return result;
+    }
+
+    private void togglePin(AppEntry app) {
+        List<String> pins = dockPins();
+        if (pins.contains(app.packageName)) {
+            pins.remove(app.packageName);
+            Toast.makeText(this, "已取消固定：" + app.label,
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            if (pins.size() >= 6) {
+                Toast.makeText(this, "Dock 已固定满 6 个，先取消一个",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            pins.add(app.packageName);
+            Toast.makeText(this, "已固定到 Dock：" + app.label,
+                    Toast.LENGTH_SHORT).show();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String p : pins) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(p);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_DOCK_PINS, sb.toString()).apply();
+        lastFocusedPackage = app.packageName;
+        renderApps();
+    }
+
+    // ------------------------------------------------------------ 页面切换
+
+    private CellInfo focusedCellInfo() {
+        View f = getCurrentFocus();
+        return f != null ? cellInfo.get(f) : null;
+    }
+
+    private void goGrid(int fromDockCol) {
+        if (gridShowing || gridCells.isEmpty()) return;
+        gridShowing = true;
+        if (gridBackdrop != null) {
+            gridBackdrop.setSource(wallpaperView != null
+                    ? wallpaperView.snapshot() : null);
+        }
+        gridPage.setVisibility(View.VISIBLE);
+        gridPage.setAlpha(0f);
+        gridPage.setTranslationY(dp(70));
+        gridPage.animate().alpha(1f).translationY(0f)
+                .setDuration(340).setInterpolator(SMOOTH_EASE).start();
+        homePage.animate().alpha(0f).translationY(-dp(40))
+                .setDuration(300).setInterpolator(SMOOTH_EASE)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gridShowing) homePage.setVisibility(View.INVISIBLE);
+                    }
+                }).start();
+        int col = Math.min(Math.max(0, fromDockCol * 5 / 6), 4);
+        View target = null;
+        for (View c : gridCells) {
+            CellInfo ci = cellInfo.get(c);
+            if (ci != null && ci.row == 0 && ci.col == col) {
+                target = c;
+                break;
+            }
+        }
+        if (target == null) target = gridCells.get(0);
+        final View t = target;
+        gridScroll.scrollTo(0, 0);
+        t.post(new Runnable() {
+            @Override
+            public void run() {
+                t.requestFocus();
+            }
+        });
+    }
+
+    private void goHome(int dockCol) {
+        if (!gridShowing) return;
+        gridShowing = false;
+        homePage.setVisibility(View.VISIBLE);
+        homePage.setAlpha(0f);
+        homePage.setTranslationY(-dp(40));
+        homePage.animate().alpha(1f).translationY(0f)
+                .setDuration(340).setInterpolator(SMOOTH_EASE).start();
+        gridPage.animate().alpha(0f).translationY(dp(70))
+                .setDuration(300).setInterpolator(SMOOTH_EASE)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!gridShowing) gridPage.setVisibility(View.GONE);
+                    }
+                }).start();
+        if (dockCells.isEmpty()) return;
+        int col = Math.min(Math.max(0, dockCol), dockCells.size() - 1);
+        final View t = dockCells.get(col);
+        t.post(new Runnable() {
+            @Override
+            public void run() {
+                t.requestFocus();
+            }
+        });
+    }
+
+    /** 右上状态图标：Wi-Fi/有线连接状态 + 设置齿轮（Canvas 绘制）。 */
+    static class StatusView extends View {
+        StatusView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float d = getResources().getDisplayMetrics().density;
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setShadowLayer(4 * d, 0, 1.5f * d, 0x80000000);
+            boolean online = false;
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                        getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                NetworkInfo ni = cm != null ? cm.getActiveNetworkInfo() : null;
+                online = ni != null && ni.isConnected();
+            } catch (Exception ignored) {
+            }
+            // Wi-Fi 弧线
+            float cx = 16 * d;
+            float cy = 22 * d;
+            p.setStrokeWidth(2.6f * d);
+            for (int i = 0; i < 3; i++) {
+                float r = (5 + i * 5) * d;
+                p.setColor(online ? 0xF2FFFFFF : 0x59FFFFFF);
+                canvas.drawArc(new android.graphics.RectF(cx - r, cy - r, cx + r, cy + r),
+                        -135, 90, false, p);
+            }
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(online ? 0xF2FFFFFF : 0x59FFFFFF);
+            canvas.drawCircle(cx, cy, 2.2f * d, p);
+            // 设置齿轮（简化：圆环 + 8 齿）
+            float gx = 56 * d;
+            float gy = 15 * d;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2.4f * d);
+            p.setColor(0xD9FFFFFF);
+            canvas.drawCircle(gx, gy, 5.2f * d, p);
+            for (int i = 0; i < 8; i++) {
+                double a = i * Math.PI / 4;
+                float x1 = gx + (float) Math.cos(a) * 7.4f * d;
+                float y1 = gy + (float) Math.sin(a) * 7.4f * d;
+                float x2 = gx + (float) Math.cos(a) * 10f * d;
+                float y2 = gy + (float) Math.sin(a) * 10f * d;
+                canvas.drawLine(x1, y1, x2, y2, p);
+            }
+        }
+    }
+
+    /** 全部应用页背景：壁纸快照大幅降采样放大 = 虚化，叠暗色渐变。 */
+    static class BlurBackdropView extends View {
+        private Bitmap blurred;
+        private final Paint paint = new Paint(
+                Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+        BlurBackdropView(Context context) {
+            super(context);
+        }
+
+        void setSource(Bitmap src) {
+            if (src != null && src.getWidth() > 0) {
+                int sw = Math.max(8, src.getWidth() / 28);
+                int sh = Math.max(8, src.getHeight() / 28);
+                blurred = Bitmap.createScaledBitmap(src, sw, sh, true);
+            } else {
+                blurred = null;
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (blurred != null) {
+                canvas.drawBitmap(blurred, null,
+                        new android.graphics.RectF(0, 0, w, h), paint);
+            }
+            Paint scrim = new Paint();
+            scrim.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0x8C060B18, 0x66060B18, 0x99060B18},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, h, scrim);
+        }
+    }
+
+    private View makeCell(final AppEntry app, int tileWDp, int tileHDp, int index,
+                          final int page, int row, int col) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -792,6 +1179,12 @@ public class MainActivity extends Activity {
         cell.setTag(app.packageName);
         cell.setClipChildren(false);
         cell.setClipToPadding(false);
+        CellInfo ci = new CellInfo();
+        ci.page = page;
+        ci.row = row;
+        ci.col = col;
+        ci.pkg = app.packageName;
+        cellInfo.put(cell, ci);
 
         final FrameLayout tile = new FrameLayout(this);
         int baseColor = TILE_COLORS[Math.abs(app.packageName.hashCode()) % TILE_COLORS.length];
@@ -800,7 +1193,7 @@ public class MainActivity extends Activity {
         tile.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View view, android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(16));
             }
         });
 
@@ -835,17 +1228,26 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         cell.addView(tile, new LinearLayout.LayoutParams(dp(tileWDp), dp(tileHDp)));
 
+        // 名称：Dock 页磁贴无标签（名称显示在 Dock 上方）；
+        // 网格页仅焦点磁贴下方显示名称，其余透明占位保持行高一致
         final TextView name = new TextView(this);
         name.setText(app.label);
-        name.setTextColor(0xCCFFFFFF);
-        name.setTextSize(13);
+        name.setTextColor(Color.WHITE);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextSize(14);
         name.setGravity(Gravity.CENTER);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                dp(tileWDp), ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = dp(7);
-        cell.addView(name, nlp);
+        name.setShadowLayer(dp(5), 0, dp(1), 0x99000000);
+        if (page == 0) {
+            name.setVisibility(View.GONE);
+        } else {
+            name.setAlpha(0f);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    dp(tileWDp), ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.topMargin = dp(8);
+            cell.addView(name, nlp);
+        }
 
         cell.setCameraDistance(dp(900));
         cell.setOnFocusChangeListener(new View.OnFocusChangeListener() {
@@ -883,19 +1285,22 @@ public class MainActivity extends Activity {
                     v.bringToFront();
                     lastFocusedPackage = app.packageName;
                     lastFocusedView = v;
-                    if (focusNameView != null
-                            && !app.label.equals(focusNameView.getText().toString())) {
-                        focusNameView.setText(app.label);
-                        focusNameView.setAlpha(0.25f);
-                        focusNameView.setTranslationY(dp(8));
-                        focusNameView.animate().alpha(1f).translationY(0f)
-                                .setDuration(200).setInterpolator(SMOOTH_EASE).start();
+                    CellInfo info = cellInfo.get(v);
+                    if (info != null && info.page == 0) {
+                        lastDockCol = info.col;
+                        if (dockNameView != null
+                                && !app.label.equals(dockNameView.getText().toString())) {
+                            dockNameView.setText(app.label);
+                            dockNameView.setAlpha(0.25f);
+                            dockNameView.setTranslationY(dp(8));
+                            dockNameView.animate().alpha(1f).translationY(0f)
+                                    .setDuration(200).setInterpolator(SMOOTH_EASE).start();
+                        }
                     }
-                    if (focusSubView != null) {
-                        focusSubView.setText(app.packageName);
+                    if (page == 1) {
+                        name.animate().cancel();
+                        name.animate().alpha(1f).setDuration(160).start();
                     }
-                    name.setTextColor(Color.WHITE);
-                    name.setTypeface(Typeface.DEFAULT_BOLD);
                 } else {
                     v.animate().cancel();
                     v.animate()
@@ -906,8 +1311,10 @@ public class MainActivity extends Activity {
                             .setInterpolator(SMOOTH_EASE)
                             .start();
                     v.setElevation(0);
-                    name.setTextColor(0xCCFFFFFF);
-                    name.setTypeface(Typeface.DEFAULT);
+                    if (page == 1) {
+                        name.animate().cancel();
+                        name.animate().alpha(0f).setDuration(140).start();
+                    }
                 }
             }
         });
@@ -924,13 +1331,13 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        // 开机入场：前 30 个图标依次淡入上浮，其余直接显示保性能
-        if (firstRender && index < 30) {
+        // 开机入场：Dock 磁贴依次淡入上浮
+        if (firstRender && page == 0) {
             cell.setAlpha(0f);
             cell.setTranslationY(dp(28));
             cell.animate().alpha(1f).translationY(0f)
-                    .setStartDelay(80 + index * 35L)
-                    .setDuration(380)
+                    .setStartDelay(80 + index * 45L)
+                    .setDuration(420)
                     .setInterpolator(SMOOTH_EASE)
                     .start();
         }
@@ -940,7 +1347,7 @@ public class MainActivity extends Activity {
     private GradientDrawable focusRingBackground(boolean focused) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(0x00000000);
-        gd.setCornerRadius(dp(14));
+        gd.setCornerRadius(dp(16));
         if (focused) {
             gd.setStroke(dp(3), Color.WHITE);
         } else {
@@ -954,7 +1361,7 @@ public class MainActivity extends Activity {
         GradientDrawable gd = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{baseColor, darker});
-        gd.setCornerRadius(dp(14));
+        gd.setCornerRadius(dp(16));
         if (focused) {
             gd.setStroke(dp(3), Color.WHITE);
         } else {
@@ -971,10 +1378,14 @@ public class MainActivity extends Activity {
     }
 
     private void updateClock() {
-        if (clockView == null) return;
         Date now = new Date();
-        clockView.setText(new SimpleDateFormat("HH:mm", Locale.CHINA).format(now));
-        dateView.setText(new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(now));
+        String time = new SimpleDateFormat("HH:mm", Locale.CHINA).format(now);
+        if (clockView != null) clockView.setText(time);
+        if (dateView != null) {
+            dateView.setText(new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(now));
+        }
+        if (gridClockView != null) gridClockView.setText(time);
+        if (statusView != null) statusView.invalidate();
     }
 
     // ------------------------------------------------------------------ Apps
@@ -1052,6 +1463,7 @@ public class MainActivity extends Activity {
     private void showAppMenu(final AppEntry app) {
         final List<String> items = new ArrayList<String>();
         items.add("打开");
+        items.add(isPinned(app.packageName) ? "取消固定 Dock" : "固定到 Dock");
         items.add("应用信息");
         if (!app.systemApp) {
             items.add("卸载");
@@ -1065,6 +1477,8 @@ public class MainActivity extends Activity {
                                 String choice = items.get(which);
                                 if ("打开".equals(choice)) {
                                     launch(app, lastFocusedView);
+                                } else if (choice.contains("固定")) {
+                                    togglePin(app);
                                 } else if ("应用信息".equals(choice)) {
                                     Intent i = new Intent(
                                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -1151,6 +1565,17 @@ public class MainActivity extends Activity {
                 particleBase = null;
                 invalidate();
             }
+        }
+
+        /** 当前壁纸位图快照（供全部应用页虚化打底）；动态/系统壁纸返回 null。 */
+        Bitmap snapshot() {
+            if (animated) return null;
+            if (cached != null) return cached;
+            if (getWidth() > 0 && getHeight() > 0) {
+                cached = compose(getWidth(), getHeight());
+                return cached;
+            }
+            return null;
         }
 
         void setScene(int id) {
