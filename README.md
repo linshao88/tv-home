@@ -134,6 +134,20 @@ adb shell 'cur=$(settings get secure enabled_accessibility_services); svc=com.li
 
 ## 安装
 
+### 灵控等系统拦截桌面 APK：伪装安装（1.8 新增）
+
+TCL 灵控等国产电视系统会拦截带 HOME 类别的桌面类 APK，安装时报「系统已禁止安装该软件包」。1.8 起改成伪装安装：
+
+1. 安装时应用名显示「桌面助手」，清单里没有 HOME 类别，系统只把它当普通应用，直接用电视自带安装器/U 盘装即可，不用开 ADB
+2. 装好打开「桌面助手」，进设置（菜单键）→「桌面模式（HOME）」，点一下启用。内部会启用预置的 activity-alias（`.HomeActivity`，带 MAIN+HOME+DEFAULT，名称「电视桌面」）
+3. 启用后按主页键，系统弹窗选「电视桌面」→「始终」，或用 ADB 指定：
+
+```bash
+adb shell cmd package set-home-activity com.linshao.tvhome/.HomeActivity
+```
+
+想恢复普通应用状态，在设置里再点一次「桌面模式」停用即可。包名不变（`com.linshao.tvhome`），数据和后续覆盖升级不受影响。
+
 ### TCL Q9K 打开 ADB
 
 1. 设置 → 系统 → 关于本机 → 本机信息

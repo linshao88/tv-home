@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.linshao.tvhome"
-    android:versionCode="9"
-    android:versionName="1.7">
+    android:versionCode="10"
+    android:versionName="1.8">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -56,12 +56,30 @@
             android:configChanges="keyboardHidden|orientation|screenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 桌面模式别名：默认禁用，安装时系统只看到普通应用（灵控等
+             国产系统会拦截带 HOME 类别的桌面类 APK）。装好后在应用内
+             设置 →「桌面模式」启用此别名，系统才识别它是桌面，可设
+             为默认桌面；启用后名称显示「电视桌面」。 -->
+        <activity-alias
+            android:name=".HomeActivity"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="电视桌面"
+            android:icon="@mipmap/ic_launcher"
+            android:banner="@drawable/banner">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- 系统屏保：电视设置里选「航拍屏保」 -->
         <service

@@ -565,6 +565,8 @@ public class MainActivity extends Activity {
                                 ? "（服务已开启）" : "（服务未开启）")
                         + " · 开机自启：" + (Guard.isBootEnabled(this)
                                 ? "开" : "关"),
+                "桌面模式（HOME）：" + (isHomeModeEnabled()
+                        ? "已启用" : "未启用（点此启用）"),
                 "最近使用：清除记录",
                 "隐私清理（广告 / 推送 / 推荐 / 统计）"
         };
@@ -607,6 +609,8 @@ public class MainActivity extends Activity {
                         } else if (which == 10) {
                             showGuardSettings();
                         } else if (which == 11) {
+                            toggleHomeMode();
+                        } else if (which == 12) {
                             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                     .remove(KEY_RECENT).apply();
                             renderApps();
@@ -618,6 +622,37 @@ public class MainActivity extends Activity {
                     }
                 })
                 .show();
+    }
+
+    /**
+     * 桌面模式（HOME 别名）：manifest 里预置了默认禁用的
+     * activity-alias .HomeActivity（带 MAIN+HOME+DEFAULT）。
+     * 灵控等国产系统会拦截带 HOME 类别的桌面类 APK 安装，
+     * 所以安装时只以普通应用「桌面助手」出现；装好后在这里
+     * 启用别名，系统才识别它是桌面，可按主页键选为默认。
+     */
+    private ComponentName homeAliasComponent() {
+        return new ComponentName(getPackageName(),
+                getPackageName() + ".HomeActivity");
+    }
+
+    private boolean isHomeModeEnabled() {
+        int state = getPackageManager()
+                .getComponentEnabledSetting(homeAliasComponent());
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+    }
+
+    private void toggleHomeMode() {
+        boolean enable = !isHomeModeEnabled();
+        getPackageManager().setComponentEnabledSetting(
+                homeAliasComponent(),
+                enable ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP);
+        Toast.makeText(this, enable
+                        ? "桌面模式已启用：按主页键可选「电视桌面」为默认桌面"
+                        : "桌面模式已停用：恢复为普通应用",
+                Toast.LENGTH_LONG).show();
     }
 
     /**
